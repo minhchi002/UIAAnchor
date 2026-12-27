@@ -1,20 +1,20 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "uia-anchor"
-version = "0.5.1"
+version = "0.6.0"
 description = "Windows UIA-verified macro recorder and replayer that anchors each step to semantic controls instead of brittle coordinates."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "minhchi002" }]
 keywords = ["uia", "macro", "rpa", "automation", "windows", "recorder", "replayer"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: Microsoft :: Windows",
-  "License :: OSI Approved :: MIT License",
   "Topic :: Desktop Environment",
   "Topic :: Software Development :: User Interfaces",
 ]
@@ -38,6 +38,12 @@ vision = [
   "winocr>=0.0.15; sys_platform == 'win32'",
 ]
 dev = ["pytest>=8.0", "ruff>=0.6", "numpy>=1.26"]
+
+[project.urls]
+Homepage = "https://github.com/minhchi002/UIAAnchor"
+Repository = "https://github.com/minhchi002/UIAAnchor"
+Releases = "https://github.com/minhchi002/UIAAnchor/releases"
+Issues = "https://github.com/minhchi002/UIAAnchor/issues"
 
 [project.scripts]
 uia-anchor = "uia_anchor.cli:main"

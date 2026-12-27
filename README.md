@@ -2,11 +2,22 @@
 
 **Record once. Replay reliably with real-time Windows UIA verification.**
 
+![UIAAnchor demo](docs/demo.gif)
+
+*Illustrative demo animation (record → drag-and-drop reorder → verified replay with adaptive anchors).*
+
 UIAAnchor is a standalone Windows macro recorder and replayer that anchors every recorded action to **Microsoft UI Automation (UIA)** semantics instead of relying only on raw screen coordinates. During playback it locates the live control again, checks state transitions such as `pressed=on/off`, and automatically relocates or pauses when the UI layout shifts.
 
 > This is an independent, local-only project. It has no AI service integration, no API keys, no telemetry, and makes no network calls.
 
-**Version:** 0.5.1 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.6.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+
+### Download for non-developers
+
+- **Windows executable:** download `UIAAnchor.exe` from the [latest GitHub Release](https://github.com/minhchi002/UIAAnchor/releases/latest) and double-click it. No Python installation or terminal commands are required.
+- **What is included:** the single-file executable bundles the UIA backend, `pynput`, the drag-and-drop GUI, offline OCR (`winocr`), and offline image-template matching (`numpy` + Pillow).
+- **SmartScreen note:** the executable is not code-signed (no paid signing certificate), so Windows may show a SmartScreen prompt. Choose **More info → Run anyway**.
+- **Python package:** download the wheel/sdist assets from the same Release, or install from source using the steps below.
 
 ---
 
@@ -185,7 +196,21 @@ next step / completed
 
 ## Installation
 
-### From source (recommended)
+### From a Release wheel (no Git required)
+
+Download `uia_anchor-0.6.0-py3-none-any.whl` from the GitHub Release and run:
+
+```bash
+pip install path\to\uia_anchor-0.6.0-py3-none-any.whl
+```
+
+For OCR and image-template fallbacks on Windows, also install the extras:
+
+```bash
+pip install "uia_anchor-0.6.0-py3-none-any.whl[vision]"
+```
+
+### From source
 
 ```bash
 git clone https://github.com/minhchi002/UIAAnchor.git
@@ -213,6 +238,17 @@ pip install -e ".[dev]"
 uv sync
 ```
 
+### Building `UIAAnchor.exe` yourself
+
+```powershell
+python -m venv .venv-build
+.venv-build\Scripts\python.exe -m pip install -e ".[vision]" pyinstaller
+powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1
+# output: dist\UIAAnchor.exe
+```
+
+The executable is built with PyInstaller (`--onefile --windowed`); double-clicking opens the GUI. A hidden `--smoke-test OUTPUT.json` flag runs a packaged environment self-check and is used to verify the frozen build.
+
 ### Verify the installation
 
 ```bash
@@ -223,7 +259,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.5.1
+uia-anchor 0.6.0
 ```
 
 ---
@@ -728,6 +764,13 @@ uia-anchor/
 ├── LICENSE
 ├── README.md
 ├── pyproject.toml
+├── docs/
+│   ├── demo.gif                  # illustrative demo animation (shown at top of README)
+│   └── demo.png                  # static preview frame
+├── packaging/
+│   ├── build_exe.ps1             # PyInstaller build script for UIAAnchor.exe
+│   ├── generate_demo_gif.py      # regenerates docs/demo.gif with Pillow
+│   └── windows_entry.py          # exe entry point (GUI by default, CLI args forwarded)
 ├── src/uia_anchor/
 │   ├── __init__.py               # public API exports + version
 │   ├── __main__.py               # python -m uia_anchor
