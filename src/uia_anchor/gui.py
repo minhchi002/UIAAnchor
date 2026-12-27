@@ -7,14 +7,20 @@ import queue
 import threading
 from typing import Any
 
+from uia_anchor.codegen import macro_to_python_script
 from uia_anchor.gui_logic import (
+    EditHistory,
+    apply_step_edits,
     delete_step,
+    duplicate_macro,
     duplicate_step,
+    filter_macro_summaries,
     format_step_rows,
     macro_status_text,
     move_step,
     reorder_steps,
 )
+from uia_anchor.models import UserMacro
 from uia_anchor.recorder import MacroRecorder
 from uia_anchor.replayer import MacroReplayer
 from uia_anchor.storage import MacroStore
@@ -47,8 +53,12 @@ class MacroManagerApp:
         self.ocr_fallback = ocr_fallback
         self.image_fallback = image_fallback
         self.macros: list[dict[str, Any]] = []
+        self._all_macros: list[dict[str, Any]] = []
         self.current_macro: Any = None
+        self.history = EditHistory()
         self._drag_from: int | None = None
+        self._drag_snapshot: dict[str, Any] | None = None
+        self._drag_history_pushed = False
         self._recorder: MacroRecorder | None = None
         self._replaying = False
         self._closed = False
@@ -61,8 +71,14 @@ class MacroManagerApp:
         self.root.minsize(860, 560)
         self.status_var = tk.StringVar(value="Ready")
         self.macro_info_var = tk.StringVar(value="No macro selected")
+        self.search_var = tk.StringVar(value="")
+        self.adapt_var = tk.BooleanVar(value=False)
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Control-z>", lambda _event: self._undo())
+        self.root.bind("<Control-y>", lambda _event: self._redo())
+        self.root.bind("<Control-Shift-Z>", lambda _event: self._redo())
+        self.search_var.trace_add("write", lambda *_args: self._on_search_changed())
         self._refresh_macros()
         self.root.after(50, self._poll_background)
 
@@ -74,7 +90,8 @@ class MacroManagerApp:
         self.record_btn.pack(side=tk.LEFT, padx=3)
         tk.Button(top, text="Import JSON", command=self._import_macros).pack(side=tk.LEFT, padx=3)
         tk.Button(top, text="Export JSON", command=self._export_macros).pack(side=tk.LEFT, padx=3)
-        tk.Button(top, text="Refresh", command=self._refresh_macros).pack(side=tk.LEFT, padx=3)
+        tk.Button(top, text="Export .py", command=self._export_script).pack(side=tk.LEFT, padx=3)
+        tk.Button(top, text="Refresh", command=lambda: self._refresh_macros()).pack(side=tk.LEFT, padx=3)
         tk.Label(
             top,
             text="Tip: drag steps on the right to reorder, then release to save.",
@@ -87,6 +104,10 @@ class MacroManagerApp:
         # Left: macro list
         left = tk.Frame(body)
         tk.Label(left, text="Macros", anchor="w").pack(fill=tk.X)
+        search_row = tk.Frame(left)
+        search_row.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(search_row, text="Filter:").pack(side=tk.LEFT)
+        tk.Entry(search_row, textvariable=self.search_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
         left_list_frame = tk.Frame(left)
         left_list_frame.pack(fill=tk.BOTH, expand=True)
         self.macro_list = tk.Listbox(left_list_frame, exportselection=False, activestyle="none")
@@ -97,9 +118,14 @@ class MacroManagerApp:
         self.macro_list.bind("<<ListboxSelect>>", self._on_macro_select)
         left_actions = tk.Frame(left)
         left_actions.pack(fill=tk.X, pady=4)
+        tk.Button(left_actions, text="Duplicate", command=self._duplicate_macro).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         tk.Button(left_actions, text="Validate", command=self._validate_macro).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        tk.Button(left_actions, text="Delete Macro", command=self._delete_macro).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        body.add(left, minsize=250, width=300)
+        tk.Button(left_actions, text="Delete", command=self._delete_macro).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        left_actions2 = tk.Frame(left)
+        left_actions2.pack(fill=tk.X, pady=(0, 4))
+        tk.Button(left_actions2, text="Undo", command=self._undo).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        tk.Button(left_actions2, text="Redo", command=self._redo).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        body.add(left, minsize=260, width=310)
 
         # Right: step list with drag-and-drop reorder
         right = tk.Frame(body)
@@ -114,12 +140,14 @@ class MacroManagerApp:
         self.step_list.bind("<Button-1>", self._on_step_press)
         self.step_list.bind("<B1-Motion>", self._on_step_motion)
         self.step_list.bind("<ButtonRelease-1>", self._on_step_release)
+        self.step_list.bind("<Double-Button-1>", self._on_step_double_click)
 
         step_actions = tk.Frame(right)
         step_actions.pack(fill=tk.X, pady=3)
         for label, command in (
             ("Move Up", lambda: self._move_selected(-1)),
             ("Move Down", lambda: self._move_selected(1)),
+            ("Edit Step", self._edit_selected_step),
             ("Duplicate", self._duplicate_selected),
             ("Delete Step", self._delete_selected_step),
             ("Save Order", self._save_order),
@@ -136,6 +164,11 @@ class MacroManagerApp:
             btn = tk.Button(replay_actions, text=label, width=12, command=command)
             btn.pack(side=tk.LEFT, padx=2)
             self._action_buttons.append(btn)
+        tk.Checkbutton(
+            replay_actions,
+            text="Adapt anchors after replay",
+            variable=self.adapt_var,
+        ).pack(side=tk.LEFT, padx=8)
 
         tk.Label(right, text="Result / log", anchor="w").pack(fill=tk.X, pady=(6, 0))
         log_frame = tk.Frame(right)
@@ -183,10 +216,11 @@ class MacroManagerApp:
         if self._recorder is not None and self._recorder.is_recording:
             return
         try:
-            self.macros = self.store.list(limit=500)
+            self._all_macros = self.store.list(limit=500)
         except Exception as exc:
-            self.macros = []
+            self._all_macros = []
             self._set_status(f"Store error: {exc}")
+        self.macros = filter_macro_summaries(self._all_macros, self.search_var.get())
         self.macro_list.delete(0, tk.END)
         for item in self.macros:
             self.macro_list.insert(tk.END, f"{item['name']}  ({item['steps']} steps)")
@@ -194,6 +228,8 @@ class MacroManagerApp:
             self.current_macro = None
             self.macro_info_var.set(macro_status_text(None))
             self._refresh_steps()
+            if self._all_macros:
+                self._set_status("No macros match the filter")
             return
         target = 0
         wanted = select_id or (self.current_macro.macro_id if self.current_macro is not None else None)
@@ -206,6 +242,10 @@ class MacroManagerApp:
         self.macro_list.selection_set(target)
         self.macro_list.see(target)
         self._load_macro_by_index(target)
+
+    def _on_search_changed(self) -> None:
+        current_id = self.current_macro.macro_id if self.current_macro is not None else None
+        self._refresh_macros(select_id=current_id)
 
     def _load_macro_by_index(self, index: int) -> None:
         if not (0 <= index < len(self.macros)):
@@ -222,6 +262,7 @@ class MacroManagerApp:
         if self.current_macro is not None and idx < len(self.macros):
             if self.macros[idx].get("macro_id") == self.current_macro.macro_id:
                 return
+        self.history.clear()
         self._load_macro_by_index(idx)
 
     def _refresh_steps(self, *, select: int | None = None) -> None:
@@ -250,6 +291,8 @@ class MacroManagerApp:
         idx = int(self.step_list.nearest(event.y))
         if 0 <= idx < len(self.current_macro.steps):
             self._drag_from = idx
+            self._drag_snapshot = self.current_macro.to_dict()
+            self._drag_history_pushed = False
             self.step_list.selection_clear(0, tk.END)
             self.step_list.selection_set(idx)
             self.step_list.configure(cursor="fleur")
@@ -260,6 +303,9 @@ class MacroManagerApp:
         idx = int(self.step_list.nearest(event.y))
         idx = max(0, min(len(self.current_macro.steps) - 1, idx))
         if idx != self._drag_from:
+            if not self._drag_history_pushed and self._drag_snapshot is not None:
+                self.history.push_snapshot(self._drag_snapshot)
+                self._drag_history_pushed = True
             reorder_steps(self.current_macro, self._drag_from, idx)
             self._drag_from = idx
             self._refresh_steps(select=idx)
@@ -267,6 +313,8 @@ class MacroManagerApp:
 
     def _on_step_release(self, _event: Any = None) -> None:
         self.step_list.configure(cursor="")
+        self._drag_snapshot = None
+        self._drag_history_pushed = False
         if self._drag_from is None:
             return
         idx = self._drag_from
@@ -275,6 +323,13 @@ class MacroManagerApp:
             return
         self._save_and_reload(select_step=idx)
         self._set_status("Saved reordered steps")
+
+    def _on_step_double_click(self, event: Any) -> None:
+        if self.current_macro is None or not self.current_macro.steps:
+            return
+        idx = int(self.step_list.nearest(event.y))
+        if 0 <= idx < len(self.current_macro.steps):
+            self._open_step_editor(idx)
 
     # ------------------------------------------------------------------ step actions
     def _move_selected(self, delta: int) -> None:
@@ -286,6 +341,7 @@ class MacroManagerApp:
         target = idx + int(delta)
         if not (0 <= target < len(self.current_macro.steps)):
             return
+        self.history.push(self.current_macro)
         move_step(self.current_macro, idx, delta)
         self._save_and_reload(select_step=target)
         self._set_status("Step moved")
@@ -296,6 +352,7 @@ class MacroManagerApp:
         idx = self._selected_step_index()
         if idx is None:
             return
+        self.history.push(self.current_macro)
         duplicate_step(self.current_macro, idx)
         self._save_and_reload(select_step=idx + 1)
         self._set_status("Step duplicated")
@@ -306,10 +363,94 @@ class MacroManagerApp:
         idx = self._selected_step_index()
         if idx is None:
             return
+        self.history.push(self.current_macro)
         delete_step(self.current_macro, idx)
         next_sel = idx if self.current_macro.steps else None
         self._save_and_reload(select_step=next_sel)
         self._set_status("Step deleted")
+
+    def _edit_selected_step(self) -> None:
+        if self.current_macro is None:
+            return
+        idx = self._selected_step_index()
+        if idx is None:
+            return
+        self._open_step_editor(idx)
+
+    def _open_step_editor(self, index: int) -> None:
+        if self.current_macro is None or not (0 <= index < len(self.current_macro.steps)):
+            return
+        step = self.current_macro.steps[index]
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"Edit Step {index + 1}")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        fields = [
+            ("action", step.action),
+            ("x", str(step.x)),
+            ("y", str(step.y)),
+            ("button", step.button),
+            ("text", step.text),
+            ("key", step.key),
+            ("keys", "+".join(step.keys)),
+            ("scroll_dx", str(step.scroll_dx)),
+            ("scroll_dy", str(step.scroll_dy)),
+            ("wait_before_ms", str(step.wait_before_ms)),
+            ("post_delay_ms", str(step.post_delay_ms)),
+        ]
+        vars_map: dict[str, Any] = {}
+        for row, (name, value) in enumerate(fields):
+            tk.Label(dialog, text=name, anchor="e").grid(row=row, column=0, sticky="e", padx=(10, 6), pady=2)
+            var = tk.StringVar(value=value)
+            entry = tk.Entry(dialog, textvariable=var, width=52)
+            entry.grid(row=row, column=1, sticky="we", padx=(0, 10), pady=2)
+            vars_map[name] = var
+
+        buttons = tk.Frame(dialog)
+        buttons.grid(row=len(fields), column=0, columnspan=2, pady=8)
+
+        def save() -> None:
+            updates = {name: var.get() for name, var in vars_map.items()}
+            try:
+                candidate = UserMacro.from_dict(self.current_macro.to_dict())
+                apply_step_edits(candidate, index, updates)
+            except Exception as exc:
+                messagebox.showerror("Edit Step", str(exc), parent=dialog)
+                return
+            self.history.push(self.current_macro)
+            self.current_macro = candidate
+            dialog.destroy()
+            self._save_and_reload(select_step=index)
+            self._set_status("Step updated")
+
+        tk.Button(buttons, text="Save", width=10, command=save).pack(side=tk.LEFT, padx=4)
+        tk.Button(buttons, text="Cancel", width=10, command=dialog.destroy).pack(side=tk.LEFT, padx=4)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.wait_window()
+
+    def _undo(self) -> None:
+        if self.current_macro is None:
+            return
+        previous = self.history.undo(self.current_macro)
+        if previous is None:
+            self._set_status("Nothing to undo")
+            return
+        self.current_macro = previous
+        self.store.save(self.current_macro)
+        self._refresh_macros(select_id=self.current_macro.macro_id)
+        self._set_status("Undo")
+
+    def _redo(self) -> None:
+        if self.current_macro is None:
+            return
+        replayed = self.history.redo(self.current_macro)
+        if replayed is None:
+            self._set_status("Nothing to redo")
+            return
+        self.current_macro = replayed
+        self.store.save(self.current_macro)
+        self._refresh_macros(select_id=self.current_macro.macro_id)
+        self._set_status("Redo")
 
     def _save_order(self) -> None:
         if self.current_macro is None:
@@ -336,8 +477,44 @@ class MacroManagerApp:
             return
         self.store.delete(self.current_macro.macro_id)
         self.current_macro = None
+        self.history.clear()
         self._refresh_macros()
         self._set_status(f"Deleted macro '{name}'")
+
+    def _duplicate_macro(self) -> None:
+        if self.current_macro is None:
+            return
+        copy = duplicate_macro(self.current_macro)
+        self.store.save(copy)
+        self.history.clear()
+        self._refresh_macros(select_id=copy.macro_id)
+        self._set_status(f"Duplicated macro as '{copy.name}'")
+
+    def _export_script(self) -> None:
+        if self.current_macro is None:
+            return
+        path = filedialog.asksaveasfilename(
+            title="Export Python replay script",
+            defaultextension=".py",
+            initialfile=f"{self.current_macro.name.replace(' ', '-')}-replay.py",
+            filetypes=[("Python files", "*.py"), ("All files", "*.*")],
+            parent=self.root,
+        )
+        if not path:
+            return
+        try:
+            script = macro_to_python_script(
+                self.current_macro,
+                on_ui_change="relocate",
+                adapt=bool(self.adapt_var.get()),
+            )
+            from pathlib import Path
+
+            Path(path).write_text(script, encoding="utf-8")
+        except Exception as exc:
+            messagebox.showerror("Export script failed", str(exc), parent=self.root)
+            return
+        self._set_status(f"Exported Python script to {path}")
 
     def _import_macros(self) -> None:
         path = filedialog.askopenfilename(
@@ -460,7 +637,12 @@ class MacroManagerApp:
             ocr_fallback=self.ocr_fallback,
             image_fallback=self.image_fallback,
         )
-        self._start_worker(lambda: replayer.replay(macro, dry_run=dry_run), dry_run=dry_run, label="dry-run" if dry_run else "replay")
+        adapt = bool(self.adapt_var.get())
+        self._start_worker(
+            lambda: replayer.replay(macro, dry_run=dry_run, adapt=adapt),
+            dry_run=dry_run,
+            label="dry-run" if dry_run else "replay",
+        )
 
     def _run_resume(self) -> None:
         if self._replaying:
@@ -470,7 +652,12 @@ class MacroManagerApp:
             ocr_fallback=self.ocr_fallback,
             image_fallback=self.image_fallback,
         )
-        self._start_worker(lambda: replayer.resume_paused_replay(), dry_run=False, label="resume")
+        adapt = bool(self.adapt_var.get())
+        self._start_worker(
+            lambda: replayer.resume_paused_replay(adapt=adapt),
+            dry_run=False,
+            label="resume",
+        )
 
     def _start_worker(self, action: Any, *, dry_run: bool, label: str) -> None:
         self._replaying = True

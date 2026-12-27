@@ -6,7 +6,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no AI service integration, no API keys, no telemetry, and makes no network calls.
 
-**Version:** 0.4.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.5.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ---
 
@@ -74,13 +74,15 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 - Persists paused replay state to disk so `resume` works from a new process.
 - Resumes after a post-condition failure from the **next** step, avoiding duplicate clicks or double submits.
 - Supports `dry_run=True`: resolves targets and reports planned click points without creating an input driver or sending any mouse/keyboard input.
+- **Adaptive anchors (v0.5):** `adapt=True` / `--adapt` writes successful relocated target metadata (UIA bbox + identity, OCR bbox, or image-template bbox) back into the macro store and logs `anchor_adapted`, so later replays stay accurate after UI layout changes.
 - **OCR fallback during replay (v0.3):** if the UIA target cannot be found and the anchor has `ocr_text`, searches the screen with offline Windows OCR and relocates the target to the matched text bounding box (logged as `ocr_fallback_used`).
 - **Image-template fallback during replay (v0.4):** if UIA and OCR both fail and the anchor has `image_template`, performs local FFT normalized cross-correlation (`numpy`) on a screenshot region around the recorded location, then clicks the matched template position using the recorded offset (logged as `image_fallback_used`).
 - Never replays steps marked sensitive or linked to password fields.
 
 ### Tooling and GUI
 
-- **Drag-and-drop macro manager GUI (v0.3):** `uia-anchor gui` opens a Tkinter window where you can browse macros, drag steps to reorder them (auto-saved on drop), move/duplicate/delete steps, validate, record, dry-run, replay, resume, and import/export JSON.
+- **Drag-and-drop macro manager GUI (v0.3+):** `uia-anchor gui` opens a Tkinter window where you can search/filter macros, drag steps to reorder them (auto-saved on drop), move/duplicate/delete/edit steps (double-click a step), undo/redo edits (`Ctrl+Z` / `Ctrl+Y`), duplicate macros, validate, record, dry-run, replay, resume, adapt anchors, import/export JSON, and export a standalone Python replay script.
+- **Standalone Python script export (v0.5):** `uia-anchor export-script NAME PATH` generates a runnable `.py` file embedding the macro and replay policy; the GUI has an **Export .py** button.
 - `doctor`: checks environment, dependencies, DPI awareness, optional OCR/image fallback status, store health, paused state, and live UIA availability.
 - `inspect`: read-only inspection of the focused control, a screen point, or a UIA search query.
 - `validate`: validates a saved macro before replay (unknown actions, missing text/keys, zero scroll delta, sensitive steps, negative delays).
@@ -221,7 +223,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.4.0
+uia-anchor 0.5.0
 ```
 
 ---
@@ -273,7 +275,7 @@ uia-anchor gui
 uia-anchor --store D:\macros.json gui
 ```
 
-The GUI lets you browse macros, drag step rows to reorder them (saved on drop), move/duplicate/delete steps, validate, record, dry-run, replay, resume, and import/export JSON.
+The GUI lets you filter macros, drag step rows to reorder them (saved on drop), move/duplicate/delete/edit steps (double-click to edit), undo/redo (`Ctrl+Z` / `Ctrl+Y`), duplicate macros, validate, record, dry-run, replay, resume, toggle **Adapt anchors after replay**, import/export JSON, and export a standalone `.py` script.
 
 ### 5. List, show, and validate
 
@@ -374,6 +376,7 @@ All inspect operations are read-only. Non-toggle values are masked in summaries.
 | `--dry-run` | off | Resolve and plan only; no input is sent |
 | `--no-ocr` | off | Disable optional offline OCR text fallback |
 | `--no-image` | off | Disable optional offline image-template fallback |
+| `--adapt` | off | Save adapted target metadata back into the macro after successful steps |
 
 ### `resume`
 
@@ -382,6 +385,11 @@ All inspect operations are read-only. Non-toggle values are masked in summaries.
 | `--dry-run` | Resume in dry-run mode (plan only, no input) |
 | `--no-ocr` | Disable optional offline OCR text fallback |
 | `--no-image` | Disable optional offline image-template fallback |
+| `--adapt` | Save adapted target metadata back into the macro after successful steps |
+
+### `export-script NAME PATH`
+
+Exports one macro as a standalone Python replay script embedding the macro JSON, `on_ui_change` policy, and `adapt` flag. Options: `--on-ui-change relocate|pause|fail` (default `relocate`), `--no-adapt`.
 
 Reads the persisted paused state next to the store. Exits `2` if paused again.
 
@@ -450,6 +458,10 @@ result = replayer.replay(
 )
 print(result.to_dict())
 
+# Adaptive replay: persist updated anchor locations after each successful step
+adapted = replayer.replay(macro, on_ui_change="relocate", adapt=True)
+print(adapted.to_dict())
+
 # Resume after automatic pause
 if result.status == "paused":
     resumed = replayer.resume_paused_replay()
@@ -480,6 +492,17 @@ replayer = MacroReplayer(store=store, ocr_fallback=True, image_fallback=True)
 # Launch the drag-and-drop GUI from Python:
 # from uia_anchor.gui import run_gui
 # run_gui(ocr_fallback=True, image_fallback=True)
+```
+
+### Export a standalone Python replay script
+
+```python
+from uia_anchor import MacroStore
+from uia_anchor.codegen import macro_to_python_script
+
+macro = MacroStore().require("demo")
+script = macro_to_python_script(macro, on_ui_change="relocate", adapt=True)
+open("demo-replay.py", "w", encoding="utf-8").write(script)
 ```
 
 ### Diagnostics and validation
@@ -662,7 +685,7 @@ Non-toggle control values are intentionally masked in the diagnostic summary.
 
 `ok`, `status` (`completed`/`paused`/`failed`), `macro_id`, `macro_name`, `steps_done`, `total_steps`, `paused_on_step`, `reason`, `dry_run`, `log`.
 
-Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `anchor_missing`, `target_disabled`, `pre_state_mismatch`, `post_condition_failed`, `paused`, `failed`.
+Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `anchor_missing`, `target_disabled`, `pre_state_mismatch`, `post_condition_failed`, `anchor_adapted`, `ocr_fallback_used`, `image_fallback_used`, `paused`, `failed`.
 
 ---
 
@@ -709,6 +732,7 @@ uia-anchor/
 │   ├── __init__.py               # public API exports + version
 │   ├── __main__.py               # python -m uia_anchor
 │   ├── cli.py                    # uia-anchor CLI commands
+│   ├── codegen.py                # export macro as standalone Python replay script
 │   ├── diagnostics.py            # doctor / inspect helpers
 │   ├── gui.py                    # Tkinter drag-and-drop macro manager
 │   ├── gui_logic.py              # testable GUI step operations
@@ -724,6 +748,7 @@ uia-anchor/
 │   └── vision_backend.py         # optional offline image-template matching (numpy FFT NCC)
 └── tests/
     ├── conftest.py               # FakeBackend, FakeDriver, element builder
+    ├── test_adaptive_gui_codegen.py
     ├── test_anchor_and_scoring.py
     ├── test_ocr_and_gui.py
     ├── test_recorder.py
@@ -755,7 +780,7 @@ Run lint:
 ruff check src tests
 ```
 
-Current status: **69 tests passing**, `ruff check` clean.
+Current status: **75 tests passing**, `ruff check` clean.
 
 CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
 

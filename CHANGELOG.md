@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 — 2026-12-28
+
+### Added
+- Adaptive replay (`adapt=True` / `--adapt`): after a successful step, updates the stored anchor with live UIA metadata (bbox, name, role, automation_id, runtime_id, class/control type), OCR bbox, or matched image-template bbox, saves the macro, and logs `anchor_adapted`.
+- `export-script NAME PATH` CLI command and **Export .py** GUI button: generate a standalone Python replay script embedding macro JSON, `on_ui_change`, and `adapt`.
+- GUI upgrades: macro search/filter, duplicate macro, edit step dialog (double-click a step), undo/redo history (`Ctrl+Z` / `Ctrl+Y`), and an **Adapt anchors after replay** checkbox.
+- `apply_step_edits`, `duplicate_macro`, `EditHistory`, and `filter_macro_summaries` helpers in `gui_logic.py`.
+
+### Tests
+- Added 6 tests for adaptive UIA/OCR/image anchors, code generation, and GUI edit/history/filter logic (75 total).
+
 ## 0.4.0 — 2026-12-28
 
 ### Added

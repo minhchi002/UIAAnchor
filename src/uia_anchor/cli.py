@@ -6,9 +6,11 @@ import argparse
 import json
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from uia_anchor import __version__
+from uia_anchor.codegen import macro_to_python_script
 from uia_anchor.diagnostics import _element_summary, doctor, inspect_focused, inspect_point, inspect_query
 from uia_anchor.recorder import MacroRecorder, normalize_key_name
 from uia_anchor.replayer import MacroReplayer
@@ -88,11 +90,13 @@ def _build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--dry-run", action="store_true", help="Resolve targets and print planned points without input")
     rep.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
     rep.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback")
+    rep.add_argument("--adapt", action="store_true", help="Save relocated target metadata back into the macro")
 
     res = sub.add_parser("resume", help="Resume from the last automatic pause")
     res.add_argument("--dry-run", action="store_true", help="Resume in dry-run mode (plan only, no input)")
     res.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
     res.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback")
+    res.add_argument("--adapt", action="store_true", help="Save relocated target metadata back into the macro")
 
     gui = sub.add_parser("gui", help="Open the drag-and-drop macro manager GUI")
     gui.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
@@ -104,6 +108,17 @@ def _build_parser() -> argparse.ArgumentParser:
     exp = sub.add_parser("export", help="Export macros to a JSON file")
     exp.add_argument("path", help="Destination file")
     exp.add_argument("--name", default=None, help="Export only this macro")
+
+    exp_script = sub.add_parser("export-script", help="Export one macro as a standalone Python replay script")
+    exp_script.add_argument("name", help="Macro name or id")
+    exp_script.add_argument("path", help="Destination .py file")
+    exp_script.add_argument(
+        "--on-ui-change",
+        choices=("relocate", "pause", "fail"),
+        default="relocate",
+        help="Policy embedded in the generated script (default: relocate)",
+    )
+    exp_script.add_argument("--no-adapt", action="store_true", help="Do not enable anchor adaptation in the script")
 
     imp = sub.add_parser("import", help="Import macros from a JSON file")
     imp.add_argument("path", help="Source file")
@@ -219,6 +234,25 @@ def main(argv: list[str] | None = None) -> int:
             target = store.export_to(args.path, args.name)
             _print_json({"ok": True, "path": str(target)})
             return 0
+        if args.command == "export-script":
+            macro = store.require(args.name)
+            script = macro_to_python_script(
+                macro,
+                on_ui_change=args.on_ui_change,
+                adapt=not args.no_adapt,
+            )
+            target = Path(args.path).expanduser()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(script, encoding="utf-8")
+            _print_json(
+                {
+                    "ok": True,
+                    "path": str(target),
+                    "macro_id": macro.macro_id,
+                    "macro_name": macro.name,
+                }
+            )
+            return 0
         if args.command == "import":
             imported = store.import_from(args.path, overwrite=args.overwrite)
             _print_json({"ok": True, "imported": [m.summary_dict() for m in imported]})
@@ -238,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
                 start_from_step=args.start_step,
                 verify_post_actions=not args.no_verify,
                 dry_run=bool(args.dry_run),
+                adapt=bool(args.adapt),
             )
             _print_json(result.to_dict())
             return 0 if result.ok else (2 if result.status == "paused" else 1)
@@ -250,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
             overrides: dict[str, Any] = {}
             if getattr(args, "dry_run", False):
                 overrides["dry_run"] = True
+            if getattr(args, "adapt", False):
+                overrides["adapt"] = True
             result = replayer.resume_paused_replay(**overrides)
             _print_json(result.to_dict())
             return 0 if result.ok else (2 if result.status == "paused" else 1)

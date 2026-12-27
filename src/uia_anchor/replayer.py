@@ -346,6 +346,53 @@ class MacroReplayer:
             return image_match, 50.0
         return None, 0.0
 
+    def _adapt_anchor(self, step: MacroStep, resolved: UIElement | None, point: tuple[int, int]) -> dict[str, Any]:
+        """Learn updated target metadata after a successful step; returns changed field names."""
+        anchor = step.anchor
+        if anchor is None or resolved is None:
+            return {}
+        changes: dict[str, Any] = {}
+        source = (resolved.source or "uia").casefold()
+        if source == "uia":
+            if resolved.bbox.area > 0 and resolved.bbox != anchor.bbox:
+                anchor.bbox = BBox.from_dict(resolved.bbox.to_dict())
+                changes["bbox"] = anchor.bbox.to_dict()
+            for field_name, value in (
+                ("name", resolved.name),
+                ("role", resolved.role),
+                ("automation_id", resolved.automation_id),
+                ("runtime_id", resolved.runtime_id),
+                ("control_type_id", resolved.control_type_id),
+                ("class_name", resolved.class_name),
+            ):
+                if value and getattr(anchor, field_name) != value:
+                    setattr(anchor, field_name, value)
+                    changes[field_name] = value
+        elif source == "ocr":
+            if resolved.bbox.area > 0 and resolved.bbox != anchor.ocr_bbox:
+                anchor.ocr_bbox = BBox.from_dict(resolved.bbox.to_dict())
+                changes["ocr_bbox"] = anchor.ocr_bbox.to_dict()
+            if not any((anchor.name, anchor.automation_id, anchor.runtime_id)):
+                if resolved.bbox.area > 0 and resolved.bbox != anchor.bbox:
+                    anchor.bbox = BBox.from_dict(resolved.bbox.to_dict())
+                    changes["bbox"] = anchor.bbox.to_dict()
+        elif source == "image_template":
+            if anchor.image_bbox.area > 0:
+                if len(anchor.image_offset) >= 2:
+                    off_x, off_y = int(anchor.image_offset[0]), int(anchor.image_offset[1])
+                else:
+                    off_x, off_y = anchor.image_bbox.width // 2, anchor.image_bbox.height // 2
+                new_bbox = BBox(
+                    int(point[0]) - off_x,
+                    int(point[1]) - off_y,
+                    anchor.image_bbox.width,
+                    anchor.image_bbox.height,
+                )
+                if new_bbox != anchor.image_bbox:
+                    anchor.image_bbox = new_bbox
+                    changes["image_bbox"] = anchor.image_bbox.to_dict()
+        return changes
+
     def _target_point(self, step: MacroStep, resolved: UIElement | None) -> tuple[int, int]:
         if resolved is not None and resolved.bbox.area > 0:
             return resolved.bbox.center
@@ -407,6 +454,7 @@ class MacroReplayer:
         start_from_step: int = 1,
         focus_before_type: bool = True,
         dry_run: bool = False,
+        adapt: bool = False,
     ) -> ReplayResult:
         """Replay a macro with live UIA re-grounding and verification.
 
@@ -418,6 +466,9 @@ class MacroReplayer:
 
         ``dry_run=True`` resolves live targets and computes the planned click points/logs without
         sending any mouse or keyboard input (no InputDriver is created).
+
+        ``adapt=True`` updates successful step anchors with the live target location/identity
+        (UIA bbox/identity, OCR bbox, or matched image-template bbox) and persists the macro.
         """
         if isinstance(macro, str):
             macro = self.store.require(macro)
@@ -437,6 +488,7 @@ class MacroReplayer:
             "start_from_step": int(start_from_step),
             "focus_before_type": bool(focus_before_type),
             "dry_run": bool(dry_run),
+            "adapt": bool(adapt),
         }
         log: list[dict[str, Any]] = []
         result = ReplayResult(
@@ -730,6 +782,22 @@ class MacroReplayer:
                         steps_done=steps_done,
                         log=log,
                     )
+
+            if adapt:
+                adapted_fields = self._adapt_anchor(step, resolved, point)
+                if adapted_fields:
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": "anchor_adapted",
+                            "fields": sorted(adapted_fields),
+                        }
+                    )
+                    try:
+                        self.store.save(macro)
+                    except Exception:
+                        logger.debug("Could not persist adapted macro", exc_info=True)
 
             steps_done += 1
             log.append(
