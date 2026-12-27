@@ -107,6 +107,8 @@ class MacroRecorder:
         capture_timing: bool = True,
         max_gap_ms: int = 3000,
         min_gap_ms: int = 80,
+        ocr_fallback: bool = False,
+        ocr_backend: Any = None,
     ) -> None:
         self.backend = backend
         self.store = store or MacroStore()
@@ -126,6 +128,9 @@ class MacroRecorder:
         self.capture_timing = capture_timing
         self.max_gap_ms = max(0, int(max_gap_ms))
         self.min_gap_ms = max(0, int(min_gap_ms))
+        self.ocr_fallback = bool(ocr_fallback)
+        self.ocr_backend = ocr_backend
+        self._ocr_checked = ocr_backend is not None
         self._last_step_at = 0.0
         self._typing_started_at = 0.0
         self._typing_last_at = 0.0
@@ -398,6 +403,44 @@ class MacroRecorder:
     def _mark_step_recorded_unlocked(self) -> None:
         self._last_step_at = time.monotonic()
 
+    def _ocr_backend_or_none(self) -> Any:
+        if not self.ocr_fallback:
+            return None
+        if self.ocr_backend is not None:
+            return self.ocr_backend
+        if self._ocr_checked:
+            return None
+        self._ocr_checked = True
+        try:
+            from uia_anchor.ocr_backend import get_default_ocr_backend
+
+            self.ocr_backend = get_default_ocr_backend()
+        except Exception:
+            self.ocr_backend = None
+        return self.ocr_backend
+
+    def _enrich_anchor_with_ocr(self, anchor: UIAElementAnchor, x: int, y: int) -> None:
+        backend = self._ocr_backend_or_none()
+        if backend is None:
+            return
+        try:
+            match = backend.find_text_near(int(x), int(y))
+        except Exception:
+            match = None
+        text = str(getattr(match, "text", "") or "").strip()
+        if not text:
+            return
+        anchor.ocr_text = text[:160]
+        bbox = getattr(match, "bbox", None)
+        if bbox is not None:
+            try:
+                if hasattr(bbox, "to_dict"):
+                    anchor.ocr_bbox = BBox.from_dict(bbox.to_dict())
+                elif isinstance(bbox, dict):
+                    anchor.ocr_bbox = BBox.from_dict(bbox)
+            except Exception:
+                pass
+
     def _context_is_sensitive(self, backend: UIABackend, element: UIElement | None) -> bool:
         if element is not None and is_sensitive_context(
             element, window_title=element.window_title, app_name=element.app_name
@@ -473,6 +516,7 @@ class MacroRecorder:
         if sensitive:
             self._skipped_sensitive += 1
             return {"ok": True, "recorded": False, "skipped_sensitive": True, "reason": "sensitive_field"}
+        self._enrich_anchor_with_ocr(anchor, x, y)
         post = UIAPostCondition()
         if action == "click" and anchor.pressed_before:
             opposite = _opposite_toggle(anchor.pressed_before)

@@ -190,6 +190,8 @@ class UIAElementAnchor:
     pressed_before: str = ""
     is_password: bool = False
     sensitive: bool = False
+    ocr_text: str = ""
+    ocr_bbox: BBox = field(default_factory=BBox)
 
     @classmethod
     def from_element(
@@ -199,6 +201,8 @@ class UIAElementAnchor:
         ordinal: int = 0,
         pressed_before: str = "",
         sensitive: bool = False,
+        ocr_text: str = "",
+        ocr_bbox: BBox | None = None,
     ) -> UIAElementAnchor:
         return cls(
             name=(element.name or "").strip()[:160],
@@ -214,6 +218,8 @@ class UIAElementAnchor:
             pressed_before=_parse_pressed(pressed_before or element.value),
             is_password=bool(element.is_password),
             sensitive=bool(sensitive),
+            ocr_text=(ocr_text or "").strip()[:160],
+            ocr_bbox=BBox.from_dict(ocr_bbox.to_dict()) if ocr_bbox is not None else BBox(),
         )
 
     @property
@@ -235,6 +241,8 @@ class UIAElementAnchor:
             "pressed_before": self.pressed_before,
             "is_password": self.is_password,
             "sensitive": self.sensitive,
+            "ocr_text": self.ocr_text,
+            "ocr_bbox": self.ocr_bbox.to_dict(),
         }
 
     @classmethod
@@ -254,6 +262,8 @@ class UIAElementAnchor:
             pressed_before=_parse_pressed(raw.get("pressed_before")),
             is_password=bool(raw.get("is_password", False)),
             sensitive=bool(raw.get("sensitive", False)),
+            ocr_text=str(raw.get("ocr_text") or "")[:160],
+            ocr_bbox=BBox.from_dict(raw.get("ocr_bbox") if isinstance(raw.get("ocr_bbox"), dict) else {}),
         )
 
 

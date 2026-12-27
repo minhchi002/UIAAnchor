@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 — 2026-12-28
+
+### Added
+- Drag-and-drop Tkinter macro manager GUI (`uia-anchor gui`): browse macros, drag step rows to reorder (auto-saved on drop), move/duplicate/delete steps, validate, record, dry-run, replay, resume, and import/export JSON.
+- Optional offline OCR/image fallback via the `[ocr]` extra (`Pillow` + `winocr`): click recording stores nearby `ocr_text` / `ocr_bbox`, and replay re-locates missing UIA targets by matching OCR text on a local screenshot crop (`ocr_fallback_used` log event).
+- `--no-ocr` option for `record`, `replay`, `resume`, and `gui`.
+- `doctor` now reports optional OCR availability.
+- Pure `gui_logic.py` module for testable drag/reorder/duplicate/delete step operations.
+
+### Security and privacy
+- Removed all references to third-party AI projects from documentation.
+- Runtime has no AI provider integration, no API keys/credentials, no telemetry, and no network calls; OCR runs fully offline using Windows OCR.
+- `.gitignore` excludes `.env` files and key files; a regression test guards forbidden runtime tokens and credential patterns.
+
 ## 0.2.0 — 2026-12-28
 
 ### Added

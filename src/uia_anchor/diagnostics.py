@@ -10,6 +10,7 @@ from typing import Any
 
 from uia_anchor import __version__
 from uia_anchor.models import UIElement
+from uia_anchor.ocr_backend import ocr_info
 from uia_anchor.storage import MacroStore
 from uia_anchor.uia_backend import UIABackend, WindowsUIABackend
 
@@ -136,6 +137,7 @@ def doctor(store: MacroStore, *, backend: UIABackend | None = None) -> dict[str,
         "is_admin": _is_admin(),
         "dpi_awareness": _dpi_awareness(),
         "dependencies": deps,
+        "ocr": ocr_info(),
         "store": store_info,
         "foreground": foreground,
         "live_uia": {"ok": live_uia_ok, "error": live_uia_error},

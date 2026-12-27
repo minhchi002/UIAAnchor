@@ -10,8 +10,10 @@ from typing import Any
 
 from uia_anchor.input_driver import InputDriver, PynputInputDriver
 from uia_anchor.models import (
+    BBox,
     MacroStep,
     ReplayResult,
+    UIAElementAnchor,
     UIElement,
     UserMacro,
 )
@@ -37,10 +39,15 @@ class MacroReplayer:
         backend: UIABackend | None = None,
         driver: InputDriver | None = None,
         store: MacroStore | None = None,
+        ocr_backend: Any = None,
+        ocr_fallback: bool = True,
     ) -> None:
         self.backend = backend
         self.driver = driver
         self.store = store or MacroStore()
+        self.ocr_backend = ocr_backend
+        self.ocr_fallback = bool(ocr_fallback)
+        self._ocr_checked = ocr_backend is not None
         self._paused: dict[str, Any] | None = None
         self._pause_gate = threading.Event()
         self._pause_gate.set()
@@ -178,6 +185,53 @@ class MacroReplayer:
         return None
 
     # ------------------------------------------------------------------ target resolution
+    def _ocr_backend_or_none(self) -> Any:
+        if not self.ocr_fallback:
+            return None
+        if self.ocr_backend is not None:
+            return self.ocr_backend
+        if self._ocr_checked:
+            return None
+        self._ocr_checked = True
+        try:
+            from uia_anchor.ocr_backend import get_default_ocr_backend
+
+            self.ocr_backend = get_default_ocr_backend()
+        except Exception:
+            self.ocr_backend = None
+        return self.ocr_backend
+
+    def _resolve_with_ocr(self, anchor: UIAElementAnchor, step: MacroStep) -> UIElement | None:
+        if not (anchor.ocr_text or "").strip():
+            return None
+        backend = self._ocr_backend_or_none()
+        if backend is None:
+            return None
+        prefer = anchor.ocr_bbox.center if anchor.ocr_bbox.area > 0 else (step.x, step.y)
+        try:
+            match = backend.find_text(anchor.ocr_text, prefer_point=prefer)
+        except Exception:
+            match = None
+        if match is None:
+            return None
+        bbox = getattr(match, "bbox", None)
+        if bbox is None:
+            return None
+        try:
+            bbox_data = bbox.to_dict() if hasattr(bbox, "to_dict") else dict(bbox)
+            bbox_obj = BBox.from_dict(bbox_data)
+        except Exception:
+            return None
+        if bbox_obj.area <= 0:
+            return None
+        return UIElement(
+            role="ocr",
+            name=str(getattr(match, "text", "") or anchor.ocr_text)[:160],
+            bbox=bbox_obj,
+            enabled=True,
+            source="ocr",
+        )
+
     def _resolve_target(
         self,
         backend: UIABackend,
@@ -189,26 +243,31 @@ class MacroReplayer:
         anchor = step.anchor
         if anchor is None:
             return None, 0.0
-        if not any((anchor.name, anchor.automation_id, anchor.runtime_id)):
-            # Coordinate-only macro (e.g., custom-drawn canvas): no semantic UIA target.
-            return None, 0.0
-        found, score, _ = resolve_anchor_live(
-            backend,
-            anchor,
-            click_x=step.x,
-            click_y=step.y,
-            min_score=min_score,
-        )
-        if found is not None:
-            return found, score
-        return wait_for_element(
-            backend,
-            anchor,
-            timeout_ms=max(0, timeout_ms),
-            click_x=step.x,
-            click_y=step.y,
-            min_score=min_score,
-        )
+        has_uia_identity = any((anchor.name, anchor.automation_id, anchor.runtime_id))
+        if has_uia_identity:
+            found, score, _ = resolve_anchor_live(
+                backend,
+                anchor,
+                click_x=step.x,
+                click_y=step.y,
+                min_score=min_score,
+            )
+            if found is not None:
+                return found, score
+            found, score = wait_for_element(
+                backend,
+                anchor,
+                timeout_ms=max(0, timeout_ms),
+                click_x=step.x,
+                click_y=step.y,
+                min_score=min_score,
+            )
+            if found is not None:
+                return found, score
+        ocr_match = self._resolve_with_ocr(anchor, step)
+        if ocr_match is not None:
+            return ocr_match, 50.0
+        return None, 0.0
 
     def _target_point(self, step: MacroStep, resolved: UIElement | None) -> tuple[int, int]:
         if resolved is not None and resolved.bbox.area > 0:
@@ -375,8 +434,9 @@ class MacroReplayer:
                 timeout_ms=step_timeout_ms,
                 min_score=min_anchor_score,
             )
-            has_identity = step.anchor is not None and any(
-                (step.anchor.name, step.anchor.automation_id, step.anchor.runtime_id)
+            has_identity = step.anchor is not None and (
+                any((step.anchor.name, step.anchor.automation_id, step.anchor.runtime_id))
+                or bool((step.anchor.ocr_text or "").strip())
             )
             if has_identity and resolved is None:
                 log.append(
@@ -429,6 +489,17 @@ class MacroReplayer:
                     log=log,
                 )
 
+            if resolved is not None and resolved.source == "ocr":
+                log.append(
+                    {
+                        "step": step.step_index,
+                        "action": step.action,
+                        "event": "ocr_fallback_used",
+                        "text": resolved.name,
+                        "bbox": resolved.bbox.to_dict(),
+                    }
+                )
+
             before_pressed = ""
             if resolved is not None and step.anchor is not None:
                 before_pressed = element_pressed_state(resolved)
@@ -462,7 +533,12 @@ class MacroReplayer:
             point = self._target_point(step, resolved)
             drift = 0.0
             if resolved is not None and step.anchor is not None:
-                old_point = step.anchor.bbox.center if step.anchor.bbox.area > 0 else (step.x, step.y)
+                if step.anchor.ocr_text and step.anchor.ocr_bbox.area > 0:
+                    old_point = step.anchor.ocr_bbox.center
+                elif step.anchor.bbox.area > 0:
+                    old_point = step.anchor.bbox.center
+                else:
+                    old_point = (step.x, step.y)
                 drift = math.hypot(point[0] - old_point[0], point[1] - old_point[1])
                 if drift > float(drift_pause_threshold_px):
                     log.append(
