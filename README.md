@@ -6,7 +6,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no AI service integration, no API keys, no telemetry, and makes no network calls.
 
-**Version:** 0.3.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.3.1 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ---
 
@@ -206,7 +206,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.3.0
+uia-anchor 0.3.1
 ```
 
 ---
@@ -482,7 +482,7 @@ print(validate_macro(macro))
 
 ### Custom backend / driver for tests
 
-`MacroRecorder` accepts `backend=...` and `MacroReplayer` accepts `backend=...` and `driver=...`. See `tests/conftest.py` for `FakeBackend` and `FakeDriver`. The test suite runs without a real desktop.
+`MacroRecorder` accepts `backend=...` and `ocr_backend=...`; `MacroReplayer` accepts `backend=...`, `driver=...`, and `ocr_backend=...`. See `tests/conftest.py` for `FakeBackend` / `FakeDriver` and `tests/test_ocr_and_gui.py` for `FakeOCRBackend`. The test suite runs without a real desktop.
 
 ---
 

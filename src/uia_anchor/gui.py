@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 from typing import Any
 
@@ -43,6 +44,8 @@ class MacroManagerApp:
         self._drag_from: int | None = None
         self._recorder: MacroRecorder | None = None
         self._replaying = False
+        self._closed = False
+        self._result_queue: queue.Queue[tuple[dict[str, Any], str]] = queue.Queue()
         self._action_buttons: list[Any] = []
 
         self.root = tk.Tk()
@@ -54,7 +57,7 @@ class MacroManagerApp:
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._refresh_macros()
-        self.root.after(50, self._poll_recording)
+        self.root.after(50, self._poll_background)
 
     # ------------------------------------------------------------------ UI construction
     def _build_ui(self) -> None:
@@ -418,17 +421,26 @@ class MacroManagerApp:
             self._set_status("No steps recorded")
         self._show_log({k: v for k, v in summary.items() if k != "macro"} | {"macro_id": macro_id})
 
-    def _poll_recording(self) -> None:
+    def _poll_background(self) -> None:
+        if self._closed:
+            return
+        try:
+            while True:
+                payload, label = self._result_queue.get_nowait()
+                self._finish_worker(payload, label)
+        except queue.Empty:
+            pass
         try:
             if self._recorder is not None and (
                 not self._recorder.is_recording or self._recorder.stop_requested
             ):
                 self._stop_recording()
         finally:
-            try:
-                self.root.after(120, self._poll_recording)
-            except Exception:
-                pass
+            if not self._closed:
+                try:
+                    self.root.after(100, self._poll_background)
+                except Exception:
+                    pass
 
     def _run_replay(self, *, dry_run: bool) -> None:
         if self._replaying or self.current_macro is None:
@@ -456,7 +468,8 @@ class MacroManagerApp:
                 payload = action().to_dict()
             except Exception as exc:
                 payload = {"ok": False, "status": "failed", "error": str(exc)}
-            self.root.after(0, lambda: self._finish_worker(payload, label))
+            # Never call Tkinter APIs from a worker thread; main-thread poll drains this queue.
+            self._result_queue.put((payload, label))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -478,6 +491,7 @@ class MacroManagerApp:
 
     # ------------------------------------------------------------------ lifecycle
     def _on_close(self) -> None:
+        self._closed = True
         try:
             if self._recorder is not None and self._recorder.is_recording:
                 self._recorder.stop(save=True)

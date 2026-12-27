@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1 — 2026-12-28
+
+### Fixed / Improved
+- GUI worker threads never call Tkinter APIs directly; replay/resume results are delivered through a thread-safe queue drained on the Tk main thread.
+- GUI background polling stops cleanly when the window closes.
+- OCR `find_text_near` ignores distant text outside a 64 px radius so click anchors do not capture unrelated labels.
+- README documents `ocr_backend` injection for tests/integrations.
+
 ## 0.3.0 — 2026-12-28
 
 ### Added

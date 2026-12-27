@@ -257,7 +257,10 @@ class WindowsOCRBackend:
             ),
         )
         best = ranked[0]
-        best.score = max(0.0, 100.0 - _distance_to_bbox(int(x), int(y), best.bbox))
+        distance = _distance_to_bbox(int(x), int(y), best.bbox)
+        if distance > 64.0:
+            return None
+        best.score = max(0.0, 100.0 - distance)
         return best
 
     def find_text(
