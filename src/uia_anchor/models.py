@@ -260,6 +260,14 @@ class UIAElementAnchor:
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> UIAElementAnchor:
         raw = data if isinstance(data, dict) else {}
+        raw_offset = raw.get("image_offset")
+        image_offset: list[int] = []
+        if isinstance(raw_offset, (list, tuple)):
+            for value in raw_offset[:2]:
+                try:
+                    image_offset.append(int(value))
+                except (TypeError, ValueError):
+                    pass
         return cls(
             name=str(raw.get("name") or ""),
             role=str(raw.get("role") or ""),
@@ -278,7 +286,7 @@ class UIAElementAnchor:
             ocr_bbox=BBox.from_dict(raw.get("ocr_bbox") if isinstance(raw.get("ocr_bbox"), dict) else {}),
             image_template=str(raw.get("image_template") or "")[:20000],
             image_bbox=BBox.from_dict(raw.get("image_bbox") if isinstance(raw.get("image_bbox"), dict) else {}),
-            image_offset=[int(v) for v in (raw.get("image_offset") or [])[:2]],
+            image_offset=image_offset,
         )
 
 

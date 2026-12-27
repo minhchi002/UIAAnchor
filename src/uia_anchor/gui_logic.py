@@ -142,27 +142,35 @@ def delete_step(macro: UserMacro, index: int) -> UserMacro:
 
 
 def apply_step_edits(macro: UserMacro, index: int, updates: dict[str, Any]) -> UserMacro:
-    """Apply allowed scalar/list edits to a step in place and reindex the macro."""
+    """Apply allowed scalar/list edits to a step in place and reindex the macro.
+
+    Validation happens before mutation, so invalid input never leaves a step partially edited.
+    """
     if not 0 <= index < len(macro.steps):
         return macro
     step = macro.steps[index]
+    normalized: dict[str, Any] = {}
     for field_name, value in updates.items():
         if field_name not in _EDITABLE_STEP_FIELDS:
             continue
         if field_name == "keys":
             if isinstance(value, str):
-                step.keys = [part.strip() for part in value.split("+") if part.strip()]
+                normalized[field_name] = [part.strip() for part in value.split("+") if part.strip()]
             elif isinstance(value, (list, tuple)):
-                step.keys = [str(part).strip() for part in value if str(part).strip()]
+                normalized[field_name] = [str(part).strip() for part in value if str(part).strip()]
+            else:
+                normalized[field_name] = []
         elif field_name in ("x", "y", "scroll_dx", "scroll_dy", "wait_before_ms", "post_delay_ms"):
             try:
-                setattr(step, field_name, int(value))
+                normalized[field_name] = int(value)
             except (TypeError, ValueError):
                 raise ValueError(f"{field_name} must be an integer") from None
         elif field_name == "action":
-            step.action = str(value or "click").strip().casefold()
+            normalized[field_name] = str(value or "click").strip().casefold()
         else:
-            setattr(step, field_name, str(value or ""))
+            normalized[field_name] = str(value or "")
+    for field_name, value in normalized.items():
+        setattr(step, field_name, value)
     macro.reindex()
     return macro
 

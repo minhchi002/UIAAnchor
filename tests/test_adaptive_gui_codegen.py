@@ -183,11 +183,14 @@ def test_gui_logic_edit_history_edit_duplicate_filter() -> None:
     assert macro.steps[1].keys == ["ctrl", "shift", "s"]
     assert macro.steps[1].action == "hotkey"
     try:
-        apply_step_edits(macro, 0, {"x": "not-a-number"})
+        apply_step_edits(macro, 0, {"x": "not-a-number", "y": "123"})
     except ValueError as exc:
         assert "integer" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("Expected ValueError")
+    # Validation is atomic: neither x nor y changed after the rejected edit.
+    assert macro.steps[0].x == 99
+    assert macro.steps[0].y == 88
 
     restored = history.undo(macro)
     assert restored is not None
@@ -213,3 +216,10 @@ def test_gui_logic_edit_history_edit_duplicate_filter() -> None:
     assert [item["macro_id"] for item in filter_macro_summaries(summaries, "BBB")] == ["bbb"]
     assert len(filter_macro_summaries(summaries, "  ")) == 2
     assert filter_macro_summaries(summaries, "missing") == []
+
+
+def test_malformed_anchor_image_offset_is_ignored_on_load() -> None:
+    anchor = UIAElementAnchor.from_dict({"name": "X", "image_offset": "not-a-list"})
+    assert anchor.image_offset == []
+    anchor2 = UIAElementAnchor.from_dict({"name": "X", "image_offset": ["bad", 12, 99]})
+    assert anchor2.image_offset == [12]

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 — 2026-12-28
+
+### Fixed / Improved
+- `apply_step_edits` now validates all edited fields before mutating a step, so invalid input cannot leave a partially edited step.
+- Malformed `image_offset` values in loaded macro JSON are ignored safely instead of raising.
+- Added regression tests for atomic step editing and malformed image offset loading (76 tests total).
+
 ## 0.5.0 — 2026-12-28
 
 ### Added

@@ -6,7 +6,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no AI service integration, no API keys, no telemetry, and makes no network calls.
 
-**Version:** 0.5.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.5.1 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ---
 
@@ -223,7 +223,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.5.0
+uia-anchor 0.5.1
 ```
 
 ---
@@ -780,7 +780,7 @@ Run lint:
 ruff check src tests
 ```
 
-Current status: **75 tests passing**, `ruff check` clean.
+Current status: **76 tests passing**, `ruff check` clean.
 
 CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
 
