@@ -53,7 +53,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--no-timing", action="store_true", help="Do not record pauses between steps")
     rec.add_argument("--min-gap-ms", type=int, default=80, help="Ignore pauses shorter than this (default: 80)")
     rec.add_argument("--max-gap-ms", type=int, default=3000, help="Cap recorded pause at this value (default: 3000)")
-    rec.add_argument("--no-ocr", action="store_true", help="Disable optional OCR/image fallback while recording")
+    rec.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback while recording")
+    rec.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback while recording")
 
     sub.add_parser("list", help="List saved macros")
     show = sub.add_parser("show", help="Show a saved macro")
@@ -85,14 +86,17 @@ def _build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--start-step", type=int, default=1, help="Start from this step index (default: 1)")
     rep.add_argument("--no-verify", action="store_true", help="Skip post-action verification")
     rep.add_argument("--dry-run", action="store_true", help="Resolve targets and print planned points without input")
-    rep.add_argument("--no-ocr", action="store_true", help="Disable optional OCR/image fallback")
+    rep.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
+    rep.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback")
 
     res = sub.add_parser("resume", help="Resume from the last automatic pause")
     res.add_argument("--dry-run", action="store_true", help="Resume in dry-run mode (plan only, no input)")
-    res.add_argument("--no-ocr", action="store_true", help="Disable optional OCR/image fallback")
+    res.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
+    res.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback")
 
     gui = sub.add_parser("gui", help="Open the drag-and-drop macro manager GUI")
-    gui.add_argument("--no-ocr", action="store_true", help="Disable optional OCR/image fallback")
+    gui.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
+    gui.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback")
 
     delete = sub.add_parser("delete", help="Delete a saved macro")
     delete.add_argument("name", help="Macro name or id")
@@ -117,6 +121,7 @@ def _cmd_record(args: argparse.Namespace, store: MacroStore) -> int:
         min_gap_ms=args.min_gap_ms,
         max_gap_ms=args.max_gap_ms,
         ocr_fallback=not args.no_ocr,
+        image_fallback=not args.no_image,
     )
     recorder.start(args.name, description=args.description)
     stop_label = args.stop_hotkey or "Ctrl+C"
@@ -179,7 +184,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "gui":
             from uia_anchor.gui import run_gui
 
-            return run_gui(args.store, ocr_fallback=not args.no_ocr)
+            return run_gui(
+                args.store,
+                ocr_fallback=not args.no_ocr,
+                image_fallback=not args.no_image,
+            )
         if args.command == "validate":
             macro = store.require(args.name)
             issues = validate_macro(macro)
@@ -216,7 +225,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "replay":
             macro = store.require(args.name)
-            replayer = MacroReplayer(store=store, ocr_fallback=not args.no_ocr)
+            replayer = MacroReplayer(
+                store=store,
+                ocr_fallback=not args.no_ocr,
+                image_fallback=not args.no_image,
+            )
             result = replayer.replay(
                 macro,
                 on_ui_change=args.on_ui_change,
@@ -229,7 +242,11 @@ def main(argv: list[str] | None = None) -> int:
             _print_json(result.to_dict())
             return 0 if result.ok else (2 if result.status == "paused" else 1)
         if args.command == "resume":
-            replayer = MacroReplayer(store=store, ocr_fallback=not args.no_ocr)
+            replayer = MacroReplayer(
+                store=store,
+                ocr_fallback=not args.no_ocr,
+                image_fallback=not args.no_image,
+            )
             overrides: dict[str, Any] = {}
             if getattr(args, "dry_run", False):
                 overrides["dry_run"] = True

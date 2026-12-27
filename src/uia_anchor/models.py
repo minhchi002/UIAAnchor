@@ -192,6 +192,9 @@ class UIAElementAnchor:
     sensitive: bool = False
     ocr_text: str = ""
     ocr_bbox: BBox = field(default_factory=BBox)
+    image_template: str = ""
+    image_bbox: BBox = field(default_factory=BBox)
+    image_offset: list[int] = field(default_factory=list)
 
     @classmethod
     def from_element(
@@ -203,6 +206,9 @@ class UIAElementAnchor:
         sensitive: bool = False,
         ocr_text: str = "",
         ocr_bbox: BBox | None = None,
+        image_template: str = "",
+        image_bbox: BBox | None = None,
+        image_offset: list[int] | None = None,
     ) -> UIAElementAnchor:
         return cls(
             name=(element.name or "").strip()[:160],
@@ -220,6 +226,9 @@ class UIAElementAnchor:
             sensitive=bool(sensitive),
             ocr_text=(ocr_text or "").strip()[:160],
             ocr_bbox=BBox.from_dict(ocr_bbox.to_dict()) if ocr_bbox is not None else BBox(),
+            image_template=str(image_template or "")[:20000],
+            image_bbox=BBox.from_dict(image_bbox.to_dict()) if image_bbox is not None else BBox(),
+            image_offset=[int(v) for v in (image_offset or [])[:2]],
         )
 
     @property
@@ -243,6 +252,9 @@ class UIAElementAnchor:
             "sensitive": self.sensitive,
             "ocr_text": self.ocr_text,
             "ocr_bbox": self.ocr_bbox.to_dict(),
+            "image_template": self.image_template,
+            "image_bbox": self.image_bbox.to_dict(),
+            "image_offset": list(self.image_offset),
         }
 
     @classmethod
@@ -264,6 +276,9 @@ class UIAElementAnchor:
             sensitive=bool(raw.get("sensitive", False)),
             ocr_text=str(raw.get("ocr_text") or "")[:160],
             ocr_bbox=BBox.from_dict(raw.get("ocr_bbox") if isinstance(raw.get("ocr_bbox"), dict) else {}),
+            image_template=str(raw.get("image_template") or "")[:20000],
+            image_bbox=BBox.from_dict(raw.get("image_bbox") if isinstance(raw.get("image_bbox"), dict) else {}),
+            image_offset=[int(v) for v in (raw.get("image_offset") or [])[:2]],
         )
 
 

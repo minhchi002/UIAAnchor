@@ -6,7 +6,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no AI service integration, no API keys, no telemetry, and makes no network calls.
 
-**Version:** 0.3.1 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.4.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ---
 
@@ -60,7 +60,8 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 - Captures `Shift+Tab` and similar modified navigation keys as hotkeys.
 - Supports a configurable stop hotkey (default `Ctrl+C` in CLI mode) that is not recorded as a macro step.
 - Runs with `pynput` hooks on Windows and is also fully testable through normalized events without OS hooks.
-- **Optional OCR/image fallback (v0.3):** when installed, captures nearby text with offline Windows OCR (`winocr` + Pillow) into `anchor.ocr_text` / `anchor.ocr_bbox` for use when UIA is unavailable.
+- **Optional OCR fallback (v0.3):** when installed, captures nearby text with offline Windows OCR (`winocr` + Pillow) into `anchor.ocr_text` / `anchor.ocr_bbox` for use when UIA is unavailable.
+- **Optional image-template fallback (v0.4):** when installed, captures a small grayscale PNG crop around each click into `anchor.image_template` / `anchor.image_bbox` / `anchor.image_offset` for icon/image re-location when UIA and OCR both fail.
 
 ### Replay and verification
 
@@ -74,12 +75,13 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 - Resumes after a post-condition failure from the **next** step, avoiding duplicate clicks or double submits.
 - Supports `dry_run=True`: resolves targets and reports planned click points without creating an input driver or sending any mouse/keyboard input.
 - **OCR fallback during replay (v0.3):** if the UIA target cannot be found and the anchor has `ocr_text`, searches the screen with offline Windows OCR and relocates the target to the matched text bounding box (logged as `ocr_fallback_used`).
+- **Image-template fallback during replay (v0.4):** if UIA and OCR both fail and the anchor has `image_template`, performs local FFT normalized cross-correlation (`numpy`) on a screenshot region around the recorded location, then clicks the matched template position using the recorded offset (logged as `image_fallback_used`).
 - Never replays steps marked sensitive or linked to password fields.
 
 ### Tooling and GUI
 
 - **Drag-and-drop macro manager GUI (v0.3):** `uia-anchor gui` opens a Tkinter window where you can browse macros, drag steps to reorder them (auto-saved on drop), move/duplicate/delete steps, validate, record, dry-run, replay, resume, and import/export JSON.
-- `doctor`: checks environment, dependencies, DPI awareness, optional OCR status, store health, paused state, and live UIA availability.
+- `doctor`: checks environment, dependencies, DPI awareness, optional OCR/image fallback status, store health, paused state, and live UIA availability.
 - `inspect`: read-only inspection of the focused control, a screen point, or a UIA search query.
 - `validate`: validates a saved macro before replay (unknown actions, missing text/keys, zero scroll delta, sensitive steps, negative delays).
 - `export` / `import`: share macros as JSON files.
@@ -107,9 +109,10 @@ UIA probe at click point or focused control
         │
         ▼
 optional OCR crop around click (winocr + Pillow, local-only)
+optional image template crop around click (Pillow + numpy, local-only)
         │
         ▼
-UIAElementAnchor + post-condition + wait timing + ocr_text/ocr_bbox
+UIAElementAnchor + post-condition + wait timing + ocr/image metadata
         │
         ▼
 MacroStep list → UserMacro → atomic JSON MacroStore
@@ -126,7 +129,13 @@ resolve anchor in live UIA tree (score candidates)
         ├─ UIA not found ──► offline OCR text search (if ocr_text recorded)
         │        │
         │        ├─ found OCR text ──► use OCR bbox center
-        │        └─ not found ──► pause or fail (per on_ui_change)
+        │        └─ not found
+        │                │
+        │                ▼
+        │         image-template search (if image_template recorded)
+        │                │
+        │                ├─ found template ──► click matched bbox + offset
+        │                └─ not found ──► pause or fail (per on_ui_change)
         │
         ▼
 check pre-state (pressed=on/off) ──► pause/fail on mismatch
@@ -162,6 +171,10 @@ next step / completed
 - Optional OCR fallback dependencies (`pip install -e ".[ocr]"`, Windows only):
   - `Pillow>=10.0` (screen crop capture)
   - `winocr>=0.0.15` (offline Windows OCR)
+- Optional image-template fallback dependencies (`pip install -e ".[image]"`):
+  - `Pillow>=10.0` (screen crop capture / PNG template)
+  - `numpy>=1.26` (FFT normalized cross-correlation)
+- Install both fallbacks at once: `pip install -e ".[vision]"`
 - Run UIAAnchor at the same integrity level as the target application. To inspect or automate an elevated (Administrator) app, UIAAnchor must also run elevated; otherwise Windows UIPI blocks access to its UIA tree.
 - UI Automation accessibility on Chromium-based apps is typically enabled automatically when a UIA client queries them.
 - Tkinter (bundled with standard Windows Python) is required only for the `gui` command.
@@ -178,10 +191,12 @@ cd UIAAnchor
 pip install -e .
 ```
 
-Optional OCR/image fallback (offline Windows OCR):
+Optional offline fallbacks:
 
 ```bash
-pip install -e ".[ocr]"
+pip install -e ".[ocr]"    # OCR text fallback (Windows OCR)
+pip install -e ".[image]"  # image-template fallback (Pillow + numpy)
+pip install -e ".[vision]" # both fallbacks
 ```
 
 Optional development dependencies:
@@ -206,7 +221,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.3.1
+uia-anchor 0.4.0
 ```
 
 ---
@@ -245,9 +260,10 @@ uia-anchor record sign-in --stop-hotkey ctrl+alt+q
 uia-anchor record sign-in --no-timing
 uia-anchor record sign-in --min-gap-ms 120 --max-gap-ms 1500
 uia-anchor record sign-in --no-ocr
+uia-anchor record sign-in --no-image
 ```
 
-When the `[ocr]` extra is installed, click steps also capture nearby OCR text (`anchor.ocr_text` / `anchor.ocr_bbox`) using local Windows OCR. No network or API key is used.
+When the `[ocr]` / `[image]` extras are installed, click steps also capture nearby OCR text (`anchor.ocr_text` / `anchor.ocr_bbox`) and a small grayscale image template (`anchor.image_template` / `anchor.image_bbox` / `anchor.image_offset`) using local screenshot crops. No network or API key is used.
 
 ### 4. Open the drag-and-drop GUI
 
@@ -317,11 +333,12 @@ Replay exit codes:
 | `--no-timing` | off | Do not record pauses between steps |
 | `--min-gap-ms MS` | `80` | Ignore pauses shorter than this |
 | `--max-gap-ms MS` | `3000` | Cap recorded pauses at this value |
-| `--no-ocr` | off | Disable optional offline OCR/image fallback while recording |
+| `--no-ocr` | off | Disable optional offline OCR text fallback while recording |
+| `--no-image` | off | Disable optional offline image-template fallback while recording |
 
 ### `gui`
 
-Opens the Tkinter drag-and-drop macro manager. Supports `--no-ocr` to disable the optional OCR fallback for recording/replay inside the GUI.
+Opens the Tkinter drag-and-drop macro manager. Supports `--no-ocr` and `--no-image` to disable the optional fallbacks for recording/replay inside the GUI.
 
 ### `list`, `show NAME`, `validate NAME`
 
@@ -355,14 +372,16 @@ All inspect operations are read-only. Non-toggle values are masked in summaries.
 | `--start-step N` | `1` | Start at step index N (1-based) |
 | `--no-verify` | off | Skip post-action verification |
 | `--dry-run` | off | Resolve and plan only; no input is sent |
-| `--no-ocr` | off | Disable optional offline OCR/image fallback |
+| `--no-ocr` | off | Disable optional offline OCR text fallback |
+| `--no-image` | off | Disable optional offline image-template fallback |
 
 ### `resume`
 
 | Option | Description |
 |--------|-------------|
 | `--dry-run` | Resume in dry-run mode (plan only, no input) |
-| `--no-ocr` | Disable optional offline OCR/image fallback |
+| `--no-ocr` | Disable optional offline OCR text fallback |
+| `--no-image` | Disable optional offline image-template fallback |
 
 Reads the persisted paused state next to the store. Exits `2` if paused again.
 
@@ -448,16 +467,19 @@ from uia_anchor import MacroRecorder, MacroReplayer, MacroStore
 
 store = MacroStore()
 
-# Recording: OCR fallback is opt-in for library use and enabled by default in CLI/GUI.
-recorder = MacroRecorder(store=store, ocr_fallback=True)
-recorder.start("ocr-demo")
+# Recording: fallbacks are opt-in for library use and enabled by default in CLI/GUI.
+recorder = MacroRecorder(store=store, ocr_fallback=True, image_fallback=True)
+recorder.start("fallback-demo")
 
-# Replay: tries UIA first, then OCR text search when anchor.ocr_text is present.
-replayer = MacroReplayer(store=store, ocr_fallback=True)
+# Replay order: UIA → OCR text → image template.
+replayer = MacroReplayer(store=store, ocr_fallback=True, image_fallback=True)
+
+# Optional custom visual/OCR backends (also used by tests):
+# replayer = MacroReplayer(store=store, ocr_backend=..., image_backend=...)
 
 # Launch the drag-and-drop GUI from Python:
 # from uia_anchor.gui import run_gui
-# run_gui()
+# run_gui(ocr_fallback=True, image_fallback=True)
 ```
 
 ### Diagnostics and validation
@@ -550,7 +572,10 @@ Default location: `~/.uia_anchor/macros.json` (override with `--store` or `UIA_A
             "is_password": false,
             "sensitive": false,
             "ocr_text": "Sign in",
-            "ocr_bbox": {"x": 380, "y": 298, "width": 80, "height": 22}
+            "ocr_bbox": {"x": 380, "y": 298, "width": 80, "height": 22},
+            "image_template": "iVBORw0KGgoAAAANSUhEUg...",
+            "image_bbox": {"x": 388, "y": 290, "width": 64, "height": 40},
+            "image_offset": [32, 20]
           },
           "post_condition": {
             "expected_toggle_after": "",
@@ -581,6 +606,7 @@ Paused replay state is saved separately at `<store>.paused.json`, so resuming fr
 - `version`, `python`, `platform`, `is_windows`, `is_admin`, `dpi_awareness`
 - `dependencies`: availability of `uiautomation` and `pynput`
 - `ocr`: optional OCR backend availability/reason (`winocr` + `PIL`)
+- `image`: optional image-template backend availability/reason (`numpy` + `PIL`)
 - `store`: path, existence, macro count, paused replay flag and paused metadata
 - `foreground`: foreground app name, window title, focused control summary
 - `live_uia`: `{ok, error}`
@@ -623,7 +649,8 @@ Non-toggle control values are intentionally masked in the diagnostic summary.
 
 - **Anchor resolution:** candidates are scored by exact `runtime_id` → `automation_id` → `name` tokens → role → class/control type → proximity to the recorded bbox/app/window.
 - **OCR fallback:** when UIA resolution fails (or an anchor has no UIA identity) and `anchor.ocr_text` exists, the replayer searches the screen with offline Windows OCR and uses the matched text bounding box. The event `ocr_fallback_used` is logged; drift is measured against `anchor.ocr_bbox` when present.
-- **Drift:** Euclidean distance between the recorded anchor center and the resolved control center. Default threshold is 48 px.
+- **Image-template fallback:** if UIA and OCR still fail and `anchor.image_template` exists, the replayer runs local numpy FFT normalized cross-correlation on a screenshot region around the recorded location (default search radius 600 px) with minimum score 0.82. The matched template top-left plus `anchor.image_offset` determines the click point; event `image_fallback_used` records the point and score. Drift is measured against the recorded image click reference point.
+- **Drift:** Euclidean distance between the recorded anchor reference point and the resolved control center. Default threshold is 48 px.
 - **Pre-state:** if the recorded anchor had `pressed_before` (`pressed=on` or `pressed=off`) and the live target exposes a toggle state, a mismatch pauses (or fails under `fail`).
 - **Post-condition:** after an action, verifies `expected_toggle_after` strictly; unreadable toggle state is a failure, not a pass. Focus checks fail with `focus_unavailable` if no focused element can be read.
 - **Post-condition failure after action:** pause state records `after_action: true` and `resume_from_step = current + 1`, so resuming never repeats the already-executed click. Re-run with `--start-step N` to retry that step deliberately.
@@ -645,7 +672,7 @@ Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `anchor_missing
 - **Sensitive steps cannot be replayed:** if an imported macro contains a step or anchor marked `sensitive` or `is_password`, replay fails with `sensitive_step_not_replayable`.
 - **No typed text in replay logs:** log entries record action names, counts, points, scores, and timing metadata; not the typed string.
 - **Diagnostics mask values:** `doctor` and `inspect` only expose toggle states (`pressed=on/off`), not arbitrary text values.
-- **Local-only and key-free:** no AI provider, API keys, environment credentials, telemetry, or network calls exist in the runtime. The optional OCR fallback uses only the offline Windows OCR engine (`winocr`) on a local screenshot crop.
+- **Local-only and key-free:** no AI provider, API keys, environment credentials, telemetry, or network calls exist in the runtime. The optional OCR fallback uses only the offline Windows OCR engine (`winocr`) on a local screenshot crop; image-template fallback uses local `Pillow` + `numpy` math only. Screenshot/template capture happens only for non-sensitive click steps after the sensitive-field guard passes.
 - **Local-only storage:** macro JSON files are stored in plaintext by default; protect your user profile/disk accordingly. `.env` and key files are excluded by `.gitignore`.
 - **Review imported macros:** a macro is a sequence of input actions. Import macros only from sources you trust.
 - **Privilege boundary:** UIAAnchor does not bypass Windows security controls. Elevated apps require an elevated process; UIPI restrictions still apply.
@@ -662,7 +689,9 @@ Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `anchor_missing
 - Windows-only runtime: `WindowsUIABackend` requires Windows and the `uiautomation` package. Tests run on any OS with fakes.
 - UIA text extraction may be slow on very large trees; default recording does not walk the full tree per click, and replay searches are bounded.
 - The macro store is not encrypted.
-- OCR fallback is optional (needs the `[ocr]` extra on Windows) and uses Windows OCR, which works best on clearly rendered text; OCR quality depends on font size, contrast, language pack, and DPI. It does not replace full computer-vision matching for icons/images. If OCR is unavailable or finds nothing, coordinate-only anchors are used when UIA identity is unavailable.
+- OCR fallback is optional (needs the `[ocr]` extra on Windows) and uses Windows OCR, which works best on clearly rendered text; OCR quality depends on font size, contrast, language pack, and DPI.
+- Image-template fallback is optional (needs `[image]`: Pillow + numpy). It is grayscale normalized cross-correlation, not rotation/scale invariant and not AI vision: it works best for stable icons/small UI regions under the same theme/DPI/scale. Matching searches within 600 px of the recorded location; very large scale changes, animations, or strong lighting/theme changes may reduce match scores.
+- If OCR and image matching are unavailable or find nothing, coordinate-only anchors are used when UIA identity is unavailable.
 - The Tkinter GUI is Windows-desktop friendly; headless sessions should use the CLI/API.
 
 ---
@@ -691,7 +720,8 @@ uia-anchor/
 │   ├── storage.py                # atomic MacroStore + paused replay state
 │   ├── uia_backend.py            # Windows UIA backend, scoring, resolve/wait
 │   ├── validation.py             # macro validation
-│   └── verify.py                 # privacy checks, ordinal, post-condition verification
+│   ├── verify.py                 # privacy checks, ordinal, post-condition verification
+│   └── vision_backend.py         # optional offline image-template matching (numpy FFT NCC)
 └── tests/
     ├── conftest.py               # FakeBackend, FakeDriver, element builder
     ├── test_anchor_and_scoring.py
@@ -699,7 +729,8 @@ uia-anchor/
     ├── test_recorder.py
     ├── test_replayer.py
     ├── test_storage_cli.py
-    └── test_upgrade_v02.py
+    ├── test_upgrade_v02.py
+    └── test_vision_fallback.py
 ```
 
 Public exports from `uia_anchor`:
@@ -724,7 +755,7 @@ Run lint:
 ruff check src tests
 ```
 
-Current status: **62 tests passing**, `ruff check` clean.
+Current status: **69 tests passing**, `ruff check` clean.
 
 CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
 
@@ -732,7 +763,7 @@ CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python
 2. `ruff check src tests`
 3. `pytest`
 
-The OCR integration is tested with fake OCR backends so CI does not need a live screen. Optional OCR dependencies can be installed with `pip install -e ".[ocr]"` for real Windows OCR capture.
+OCR and image-template integrations are tested with fake backends so CI does not need a live screen; the numpy FFT matching math test skips when optional numpy is absent in CI. Install `pip install -e ".[vision]"` for real OCR + image capture on Windows.
 
 Environment variables:
 
@@ -762,6 +793,8 @@ Environment variables:
   - A macro with the same id already exists. Use `--overwrite` to replace it, or accept the new imported id.
 - **OCR fallback is not active:**
   - Install the optional extra: `pip install -e ".[ocr]"` (Windows only), then check `uia-anchor doctor` → `ocr.available`. The CLI enables OCR by default when available; pass `--no-ocr` to disable it.
+- **Image-template fallback is not active:**
+  - Install `pip install -e ".[image]"`, then check `uia-anchor doctor` → `image.available`. Pass `--no-image` to disable template capture/matching; use `pip install -e ".[vision]"` for both fallbacks.
 - **`uia-anchor gui` fails to open:**
   - Ensure Tkinter is present in the Python installation (standard on Windows Python). On a headless/remote session use CLI commands instead.
 

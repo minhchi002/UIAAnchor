@@ -31,6 +31,8 @@ def describe_step(index: int, step: MacroStep) -> str:
             parts.append(f"-> {label[:36]}")
         if anchor.ocr_text and not anchor.name and not anchor.automation_id:
             parts.append("[OCR]")
+        if anchor.image_template:
+            parts.append("[IMG]")
         if anchor.pressed_before:
             parts.append(f"[{anchor.pressed_before}]")
     if step.wait_before_ms > 0:

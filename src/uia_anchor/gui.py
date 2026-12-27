@@ -34,11 +34,18 @@ else:
 class MacroManagerApp:
     """Drag-and-drop GUI for browsing, reordering, recording, and replaying macros."""
 
-    def __init__(self, store: MacroStore, *, ocr_fallback: bool = True) -> None:
+    def __init__(
+        self,
+        store: MacroStore,
+        *,
+        ocr_fallback: bool = True,
+        image_fallback: bool = True,
+    ) -> None:
         if tk is None:  # pragma: no cover
             raise RuntimeError(f"Tkinter is unavailable: {_TK_IMPORT_ERROR}")
         self.store = store
         self.ocr_fallback = ocr_fallback
+        self.image_fallback = image_fallback
         self.macros: list[dict[str, Any]] = []
         self.current_macro: Any = None
         self._drag_from: int | None = None
@@ -382,6 +389,7 @@ class MacroManagerApp:
             store=self.store,
             stop_hotkey=("ctrl", "c"),
             ocr_fallback=self.ocr_fallback,
+            image_fallback=self.image_fallback,
         )
         try:
             recorder.start(name.strip())
@@ -447,13 +455,21 @@ class MacroManagerApp:
             return
         self._save_and_reload()
         macro = self.current_macro
-        replayer = MacroReplayer(store=self.store, ocr_fallback=self.ocr_fallback)
+        replayer = MacroReplayer(
+            store=self.store,
+            ocr_fallback=self.ocr_fallback,
+            image_fallback=self.image_fallback,
+        )
         self._start_worker(lambda: replayer.replay(macro, dry_run=dry_run), dry_run=dry_run, label="dry-run" if dry_run else "replay")
 
     def _run_resume(self) -> None:
         if self._replaying:
             return
-        replayer = MacroReplayer(store=self.store, ocr_fallback=self.ocr_fallback)
+        replayer = MacroReplayer(
+            store=self.store,
+            ocr_fallback=self.ocr_fallback,
+            image_fallback=self.image_fallback,
+        )
         self._start_worker(lambda: replayer.resume_paused_replay(), dry_run=False, label="resume")
 
     def _start_worker(self, action: Any, *, dry_run: bool, label: str) -> None:
@@ -504,10 +520,19 @@ class MacroManagerApp:
         self.root.mainloop()
 
 
-def run_gui(store_path: str | None = None, *, ocr_fallback: bool = True) -> int:
+def run_gui(
+    store_path: str | None = None,
+    *,
+    ocr_fallback: bool = True,
+    image_fallback: bool = True,
+) -> int:
     """Launch the drag-and-drop macro manager; returns process exit code."""
     if tk is None:  # pragma: no cover
         raise RuntimeError(f"Tkinter is unavailable: {_TK_IMPORT_ERROR}")
-    app = MacroManagerApp(MacroStore(store_path), ocr_fallback=ocr_fallback)
+    app = MacroManagerApp(
+        MacroStore(store_path),
+        ocr_fallback=ocr_fallback,
+        image_fallback=image_fallback,
+    )
     app.mainloop()
     return 0

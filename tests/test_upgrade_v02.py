@@ -111,7 +111,7 @@ def test_doctor_and_inspect_helpers(tmp_path) -> None:
     store.save(UserMacro.new("demo", steps=[MacroStep(step_index=1, action="click")]))
 
     report = doctor(store, backend=backend)
-    assert report["version"] == "0.3.1"
+    assert report["version"] == "0.4.0"
     assert report["store"]["macros"] == 1
     assert report["store"]["paused_replay"] is False
     assert report["live_uia"]["ok"] is True
@@ -201,8 +201,8 @@ def test_cli_replay_passes_dry_run(tmp_path, capsys, monkeypatch) -> None:
     captured: dict[str, object] = {}
 
     class FakeReplayer:
-        def __init__(self, *, store=None, ocr_fallback=True) -> None:
-            pass
+        def __init__(self, *, store=None, ocr_fallback=True, image_fallback=True) -> None:
+            captured["image_fallback_init"] = image_fallback
 
         def replay(self, macro, **kwargs):
             captured.update(kwargs)
@@ -223,6 +223,7 @@ def test_cli_replay_passes_dry_run(tmp_path, capsys, monkeypatch) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert payload["dry_run"] is True
     assert captured["dry_run"] is True
+    assert captured["image_fallback_init"] is True
 
 
 def test_sensitive_anchor_preserves_toggle_value_privacy_in_summary() -> None:

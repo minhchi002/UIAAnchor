@@ -109,6 +109,8 @@ class MacroRecorder:
         min_gap_ms: int = 80,
         ocr_fallback: bool = False,
         ocr_backend: Any = None,
+        image_fallback: bool = False,
+        image_backend: Any = None,
     ) -> None:
         self.backend = backend
         self.store = store or MacroStore()
@@ -131,6 +133,9 @@ class MacroRecorder:
         self.ocr_fallback = bool(ocr_fallback)
         self.ocr_backend = ocr_backend
         self._ocr_checked = ocr_backend is not None
+        self.image_fallback = bool(image_fallback)
+        self.image_backend = image_backend
+        self._image_checked = image_backend is not None
         self._last_step_at = 0.0
         self._typing_started_at = 0.0
         self._typing_last_at = 0.0
@@ -441,6 +446,51 @@ class MacroRecorder:
             except Exception:
                 pass
 
+    def _image_backend_or_none(self) -> Any:
+        if not self.image_fallback:
+            return None
+        if self.image_backend is not None:
+            return self.image_backend
+        if self._image_checked:
+            return None
+        self._image_checked = True
+        try:
+            from uia_anchor.vision_backend import get_default_visual_backend
+
+            self.image_backend = get_default_visual_backend()
+        except Exception:
+            self.image_backend = None
+        return self.image_backend
+
+    def _enrich_anchor_with_image(self, anchor: UIAElementAnchor, x: int, y: int) -> None:
+        backend = self._image_backend_or_none()
+        if backend is None:
+            return
+        try:
+            capture = backend.capture_template(int(x), int(y))
+        except Exception:
+            capture = None
+        if capture is None:
+            return
+        template = str(getattr(capture, "template_b64", "") or getattr(capture, "template", "") or "")
+        bbox = getattr(capture, "bbox", None)
+        if not template or bbox is None:
+            return
+        try:
+            if hasattr(bbox, "to_dict"):
+                bbox_obj = BBox.from_dict(bbox.to_dict())
+            elif isinstance(bbox, dict):
+                bbox_obj = BBox.from_dict(bbox)
+            else:
+                return
+        except Exception:
+            return
+        if bbox_obj.area <= 0:
+            return
+        anchor.image_template = template[:20000]
+        anchor.image_bbox = bbox_obj
+        anchor.image_offset = [int(x) - bbox_obj.x, int(y) - bbox_obj.y]
+
     def _context_is_sensitive(self, backend: UIABackend, element: UIElement | None) -> bool:
         if element is not None and is_sensitive_context(
             element, window_title=element.window_title, app_name=element.app_name
@@ -517,6 +567,7 @@ class MacroRecorder:
             self._skipped_sensitive += 1
             return {"ok": True, "recorded": False, "skipped_sensitive": True, "reason": "sensitive_field"}
         self._enrich_anchor_with_ocr(anchor, x, y)
+        self._enrich_anchor_with_image(anchor, x, y)
         post = UIAPostCondition()
         if action == "click" and anchor.pressed_before:
             opposite = _opposite_toggle(anchor.pressed_before)

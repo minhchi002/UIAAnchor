@@ -41,6 +41,8 @@ class MacroReplayer:
         store: MacroStore | None = None,
         ocr_backend: Any = None,
         ocr_fallback: bool = True,
+        image_backend: Any = None,
+        image_fallback: bool = True,
     ) -> None:
         self.backend = backend
         self.driver = driver
@@ -48,6 +50,9 @@ class MacroReplayer:
         self.ocr_backend = ocr_backend
         self.ocr_fallback = bool(ocr_fallback)
         self._ocr_checked = ocr_backend is not None
+        self.image_backend = image_backend
+        self.image_fallback = bool(image_fallback)
+        self._image_checked = image_backend is not None
         self._paused: dict[str, Any] | None = None
         self._pause_gate = threading.Event()
         self._pause_gate.set()
@@ -232,6 +237,75 @@ class MacroReplayer:
             source="ocr",
         )
 
+    def _image_backend_or_none(self) -> Any:
+        if not self.image_fallback:
+            return None
+        if self.image_backend is not None:
+            return self.image_backend
+        if self._image_checked:
+            return None
+        self._image_checked = True
+        try:
+            from uia_anchor.vision_backend import get_default_visual_backend
+
+            self.image_backend = get_default_visual_backend()
+        except Exception:
+            self.image_backend = None
+        return self.image_backend
+
+    def _resolve_with_image(self, anchor: UIAElementAnchor, step: MacroStep) -> UIElement | None:
+        if not (anchor.image_template or "").strip():
+            return None
+        backend = self._image_backend_or_none()
+        if backend is None:
+            return None
+        prefer = self._anchor_reference_point(anchor, step)
+        try:
+            match = backend.find_template(anchor.image_template, prefer_point=prefer)
+        except Exception:
+            match = None
+        if match is None:
+            return None
+        bbox = getattr(match, "bbox", None)
+        if bbox is None:
+            return None
+        try:
+            bbox_obj = BBox.from_dict(bbox.to_dict() if hasattr(bbox, "to_dict") else dict(bbox))
+        except Exception:
+            return None
+        if bbox_obj.area <= 0:
+            return None
+        if len(anchor.image_offset) >= 2:
+            offset_x, offset_y = int(anchor.image_offset[0]), int(anchor.image_offset[1])
+        else:
+            offset_x, offset_y = bbox_obj.width // 2, bbox_obj.height // 2
+        click_x = bbox_obj.x + offset_x
+        click_y = bbox_obj.y + offset_y
+        score_value = float(getattr(match, "score", 0.0) or 0.0)
+        return UIElement(
+            role="image",
+            name="image_template",
+            value=str(round(score_value, 4)),
+            bbox=BBox(click_x - 2, click_y - 2, 4, 4),
+            enabled=True,
+            source="image_template",
+        )
+
+    @staticmethod
+    def _anchor_reference_point(anchor: UIAElementAnchor, step: MacroStep) -> tuple[int, int]:
+        if anchor.image_template and anchor.image_bbox.area > 0:
+            if len(anchor.image_offset) >= 2:
+                return (
+                    int(anchor.image_bbox.x + anchor.image_offset[0]),
+                    int(anchor.image_bbox.y + anchor.image_offset[1]),
+                )
+            return anchor.image_bbox.center
+        if anchor.ocr_text and anchor.ocr_bbox.area > 0:
+            return anchor.ocr_bbox.center
+        if anchor.bbox.area > 0:
+            return anchor.bbox.center
+        return int(step.x), int(step.y)
+
     def _resolve_target(
         self,
         backend: UIABackend,
@@ -267,6 +341,9 @@ class MacroReplayer:
         ocr_match = self._resolve_with_ocr(anchor, step)
         if ocr_match is not None:
             return ocr_match, 50.0
+        image_match = self._resolve_with_image(anchor, step)
+        if image_match is not None:
+            return image_match, 50.0
         return None, 0.0
 
     def _target_point(self, step: MacroStep, resolved: UIElement | None) -> tuple[int, int]:
@@ -437,6 +514,7 @@ class MacroReplayer:
             has_identity = step.anchor is not None and (
                 any((step.anchor.name, step.anchor.automation_id, step.anchor.runtime_id))
                 or bool((step.anchor.ocr_text or "").strip())
+                or bool((step.anchor.image_template or "").strip())
             )
             if has_identity and resolved is None:
                 log.append(
@@ -499,6 +577,16 @@ class MacroReplayer:
                         "bbox": resolved.bbox.to_dict(),
                     }
                 )
+            elif resolved is not None and resolved.source == "image_template":
+                log.append(
+                    {
+                        "step": step.step_index,
+                        "action": step.action,
+                        "event": "image_fallback_used",
+                        "point": list(resolved.bbox.center),
+                        "score": float(resolved.value or 0.0),
+                    }
+                )
 
             before_pressed = ""
             if resolved is not None and step.anchor is not None:
@@ -533,12 +621,7 @@ class MacroReplayer:
             point = self._target_point(step, resolved)
             drift = 0.0
             if resolved is not None and step.anchor is not None:
-                if step.anchor.ocr_text and step.anchor.ocr_bbox.area > 0:
-                    old_point = step.anchor.ocr_bbox.center
-                elif step.anchor.bbox.area > 0:
-                    old_point = step.anchor.bbox.center
-                else:
-                    old_point = (step.x, step.y)
+                old_point = self._anchor_reference_point(step.anchor, step)
                 drift = math.hypot(point[0] - old_point[0], point[1] - old_point[1])
                 if drift > float(drift_pause_threshold_px):
                     log.append(

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 — 2026-12-28
+
+### Added
+- Optional offline image-template fallback (`[image]` extra: Pillow + numpy): click recording stores a small grayscale PNG template and offset (`anchor.image_template`, `anchor.image_bbox`, `anchor.image_offset`).
+- Replay fallback chain: UIA → offline OCR text → offline image-template matching (numpy FFT normalized cross-correlation, min score 0.82, search radius 600 px), with `image_fallback_used` log events and offset-aware click points.
+- `--no-image` option for `record`, `replay`, `resume`, and `gui`.
+- `doctor` now reports optional image-template backend availability (`image`).
+- `[vision]` extra to install both OCR (`winocr`) and image (`numpy` + Pillow) fallbacks together.
+- GUI step rows show `[IMG]` markers for steps with image templates.
+
+### Tests
+- Added 7 tests for image-template capture/replay/offset/disable/priority and FFT matching math (69 total).
+
 ## 0.3.1 — 2026-12-28
 
 ### Fixed / Improved
