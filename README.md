@@ -763,7 +763,7 @@ CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python
 2. `ruff check src tests`
 3. `pytest`
 
-OCR and image-template integrations are tested with fake backends so CI does not need a live screen; the numpy FFT matching math test skips when optional numpy is absent in CI. Install `pip install -e ".[vision]"` for real OCR + image capture on Windows.
+OCR and image-template integrations are tested with fake backends so CI does not need a live screen; `numpy` is included in the `dev` extra so the FFT matching math test runs in CI. Install `pip install -e ".[vision]"` for real OCR + image capture on Windows.
 
 Environment variables:
 

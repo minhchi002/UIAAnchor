@@ -37,7 +37,7 @@ vision = [
   "numpy>=1.26",
   "winocr>=0.0.15; sys_platform == 'win32'",
 ]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "ruff>=0.6", "numpy>=1.26"]
 
 [project.scripts]
 uia-anchor = "uia_anchor.cli:main"
