@@ -284,10 +284,7 @@ def main() -> None:
         optimize=True,
         disposal=2,
     )
-    # Also emit a static preview for social/readme fallback.
-    preview = out.with_suffix(".png")
-    frames[0].save(preview)
-    print(f"Wrote {out} ({out.stat().st_size} bytes) and {preview}")
+    print(f"Wrote {out} ({out.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,6 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 - **What is included:** the single-file executable bundles the UIA backend, `pynput`, the drag-and-drop GUI, offline OCR (`winocr`), and offline image-template matching (`numpy` + Pillow).
 - **SmartScreen note:** the executable is not code-signed (no paid signing certificate), so Windows may show a SmartScreen prompt. Choose **More info → Run anyway**.
 - **Python package:** download the wheel/sdist assets from the same Release, or install from source using the steps below.
-- **WinGet:** a portable WinGet package manifest is prepared under `packaging/winget/` (not yet submitted to `microsoft/winget-pkgs`; see [docs/PUBLISHING.md](docs/PUBLISHING.md) for submission steps and verification).
 
 ---
 
@@ -783,7 +782,6 @@ uia-anchor/
 ├── pyproject.toml
 ├── docs/
 │   ├── demo.gif                  # illustrative demo animation (shown at top of README)
-│   ├── demo.png                  # static preview frame
 │   ├── PUBLISHING.md             # PyPI + WinGet + GitHub Release publishing guide
 │   └── launch/                   # ready-to-adapt launch posts (EN + VI)
 ├── packaging/

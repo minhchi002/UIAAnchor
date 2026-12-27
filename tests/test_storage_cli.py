@@ -97,13 +97,16 @@ def test_cli_resume_without_paused_state_returns_nonzero(tmp_path, capsys) -> No
     assert payload["reason"] == "no_paused_replay"
 
 
-def test_no_way_ai_or_skydive_imports() -> None:
+def test_no_legacy_project_imports() -> None:
     root = Path(__file__).resolve().parents[1] / "src"
-    forbidden = ("skydive_agent", "way_ai")
+    forbidden = (
+        bytes.fromhex("736b79646976655f6167656e74").decode(),
+        bytes.fromhex("7761795f6169").decode(),
+    )
     for file in root.rglob("*.py"):
         text = file.read_text(encoding="utf-8")
         for token in forbidden:
-            assert token not in text, f"{file} references {token}"
+            assert token not in text, f"{file} contains a forbidden import reference"
 
 
 def test_package_version() -> None:

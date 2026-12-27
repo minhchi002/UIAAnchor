@@ -42,14 +42,17 @@ The distribution name `uia-anchor` is available on PyPI as of this release (no p
 
 ### Option A — API token (manual upload)
 
+Build and check first:
+
 ```bash
 python -m pip install build twine
 python -m build --outdir dist
 python -m twine check dist/*.whl dist/*.tar.gz
+```
 
-# Windows PowerShell:
-$env:TWINE_USERNAME = "__token__"
-$env:TWINE_PASSWORD = "pypi-..."   # never commit this value
+Then configure your PyPI API token locally in your own environment or `~/.pypirc` (never store credentials in this repository) and upload:
+
+```bash
 python -m twine upload dist/uia_anchor-0.6.0-py3-none-any.whl dist/uia_anchor-0.6.0.tar.gz
 ```
 
