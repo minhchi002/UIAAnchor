@@ -1,0 +1,698 @@
+# UIAAnchor
+
+**Record once. Replay reliably with real-time Windows UIA verification.**
+
+UIAAnchor is a standalone Windows macro recorder and replayer that anchors every recorded action to **Microsoft UI Automation (UIA)** semantics instead of relying only on raw screen coordinates. During playback it locates the live control again, checks state transitions such as `pressed=on/off`, and automatically relocates or pauses when the UI layout shifts.
+
+> This is an independent project. It does not depend on, modify, or require WAY AI / Skydive Agent. The initial idea was inspired by the macro module in WAY AI.
+
+**Version:** 0.2.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+
+---
+
+## Table of contents
+
+- [Why UIAAnchor](#why-uiaanchor)
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [CLI reference](#cli-reference)
+- [Python API](#python-api)
+- [Event input format](#event-input-format)
+- [Macro file format](#macro-file-format)
+- [Diagnostics: doctor and inspect](#diagnostics-doctor-and-inspect)
+- [Replay behavior and policies](#replay-behavior-and-policies)
+- [Security and privacy](#security-and-privacy)
+- [Known limitations](#known-limitations)
+- [Project structure](#project-structure)
+- [Development and testing](#development-and-testing)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
+
+---
+
+## Why UIAAnchor
+
+Traditional macro tools replay fixed screen coordinates. If a window moves, a toolbar wraps, DPI scaling changes, or a dynamic panel opens, those macros click the wrong place.
+
+UIAAnchor records the semantic identity of each target control using UI Automation:
+
+- `name`, `role`, `automation_id`, `runtime_id`, `control_type_id`, `class_name`
+- `app_name`, `window_title`, bounding box (`bbox`), pre-action toggle state (`pressed_before`)
+- Optional post-action expectations such as `pressed=on/off` or focus target
+
+When replaying, it searches the **live** UIA tree, scores candidates against the recorded anchor, detects layout drift, and verifies the expected state. If a control cannot be found or its state does not match, the replay can pause or fail instead of blindly clicking stale coordinates.
+
+---
+
+## Features
+
+### Recording
+
+- Captures mouse clicks, right-clicks, double-clicks, scroll events, typed text, special keys, and hotkeys.
+- Anchors each step to live UIA metadata at record time.
+- Reuses the typing anchor for an entire text buffer, avoiding a full UIA probe on every keystroke.
+- Does not enumerate the full UIA tree on every click by default (optional `capture_role_ordinal=True`).
+- Records natural pauses between steps (`wait_before_ms`), ignoring short gaps and capping long gaps.
+- Coalesces two nearby left clicks into a double-click.
+- Captures `Shift+Tab` and similar modified navigation keys as hotkeys.
+- Supports a configurable stop hotkey (default `Ctrl+C` in CLI mode) that is not recorded as a macro step.
+- Runs with `pynput` hooks on Windows and is also fully testable through normalized events without OS hooks.
+
+### Replay and verification
+
+- Re-grounds every step in the live UIA tree by `runtime_id`, `automation_id`, `name`, `role`, visual order, and bounding-box proximity.
+- Detects target drift beyond a configurable pixel threshold.
+- Supports policies: `relocate`, `pause`, or `fail`.
+- Verifies recorded `pressed=on/off` transitions and expected focus state after actions.
+- Auto-focuses the anchor control before typing when the target is an editable control that is not focused.
+- Pauses on missing targets, disabled targets, drift (when configured), pre-state mismatches, or failed post-conditions.
+- Persists paused replay state to disk so `resume` works from a new process.
+- Resumes after a post-condition failure from the **next** step, avoiding duplicate clicks or double submits.
+- Supports `dry_run=True`: resolves targets and reports planned click points without creating an input driver or sending any mouse/keyboard input.
+- Never replays steps marked sensitive or linked to password fields.
+
+### Tooling
+
+- `doctor`: checks environment, dependencies, DPI awareness, store health, paused state, and live UIA availability.
+- `inspect`: read-only inspection of the focused control, a screen point, or a UIA search query.
+- `validate`: validates a saved macro before replay (unknown actions, missing text/keys, zero scroll delta, sensitive steps, negative delays).
+- `export` / `import`: share macros as JSON files.
+- Atomic JSON storage with mtime-based reload for multiple store instances.
+- Structured JSON logs for replay diagnostics (metadata only, typed text is not logged).
+
+---
+
+## How it works
+
+### Recording pipeline
+
+```text
+physical mouse/keyboard
+        │
+        ▼
+pynput listeners / record_demonstration_event(...)
+        │
+        ▼
+normalize event + sensitive-window check
+        │
+        ▼
+UIA probe at click point or focused control
+        │
+        ▼
+UIAElementAnchor + optional post-condition + optional wait timing
+        │
+        ▼
+MacroStep list → UserMacro → atomic JSON MacroStore
+```
+
+### Replay pipeline
+
+```text
+UserMacro steps
+        │
+        ▼
+resolve anchor in live UIA tree (score candidates)
+        │
+        ├─ not found / disabled ──► pause or fail (per on_ui_change)
+        │
+        ▼
+check pre-state (pressed=on/off) ──► pause/fail on mismatch
+        │
+        ▼
+compute drift from recorded bbox
+        │
+        ├─ drift > threshold ──► relocate / pause / fail
+        │
+        ▼
+dry_run? ──yes──► log dry_run_plan, skip input
+        │no
+        ▼
+InputDriver (pynput): click / type / hotkey / scroll
+        │
+        ▼
+verify post-condition (toggle/focus), retry briefly for animations
+        │
+        ├─ failed ──► pause after action (resume skips this step) or fail
+        ▼
+next step / completed
+```
+
+---
+
+## Requirements
+
+- Windows 10 or Windows 11
+- Python 3.10+
+- Runtime dependencies:
+  - `uiautomation>=2.0.18` (Windows only)
+  - `pynput>=1.7.6`
+  - `Pillow>=10.0`
+- Run UIAAnchor at the same integrity level as the target application. To inspect or automate an elevated (Administrator) app, UIAAnchor must also run elevated; otherwise Windows UIPI blocks access to its UIA tree.
+- UI Automation accessibility on Chromium-based apps is typically enabled automatically when a UIA client queries them.
+
+---
+
+## Installation
+
+### From source (recommended)
+
+```bash
+git clone https://github.com/minhchi002/UIAAnchor.git
+cd UIAAnchor
+pip install -e .
+```
+
+Optional development dependencies:
+
+```bash
+pip install -e ".[dev]"
+```
+
+### With uv
+
+```bash
+uv sync
+```
+
+### Verify the installation
+
+```bash
+uia-anchor --version
+# or: python -m uia_anchor --version
+```
+
+Expected output:
+
+```text
+uia-anchor 0.2.0
+```
+
+---
+
+## Quick start
+
+### 1. Check the environment
+
+```bash
+uia-anchor doctor
+```
+
+This prints a JSON report with version, Python, platform, admin status, DPI awareness, dependency availability, store location, paused state, foreground window, focused control, and live UIA status.
+
+### 2. Inspect controls (read-only)
+
+```bash
+uia-anchor inspect --focused
+uia-anchor inspect --point 420 310
+uia-anchor inspect --query "Sign in" --role button --limit 5
+```
+
+### 3. Record a macro
+
+```bash
+uia-anchor record sign-in
+```
+
+Perform your actions on screen, then press `Ctrl+C` (or the configured stop hotkey) to stop and save. The recorded macro is stored in `~/.uia_anchor/macros.json`.
+
+Example with custom options:
+
+```bash
+uia-anchor record sign-in --description "Sign in to the demo app"
+uia-anchor record sign-in --stop-hotkey ctrl+alt+q
+uia-anchor record sign-in --no-timing
+uia-anchor record sign-in --min-gap-ms 120 --max-gap-ms 1500
+```
+
+### 4. List, show, and validate
+
+```bash
+uia-anchor list
+uia-anchor show sign-in
+uia-anchor validate sign-in
+```
+
+### 5. Plan a replay without touching input (dry-run)
+
+```bash
+uia-anchor replay sign-in --dry-run
+```
+
+The output includes `dry_run: true` and a log entry per step such as `dry_run_plan` with the resolved point, drift, anchor score, and whether post-condition verification would run.
+
+### 6. Replay for real
+
+```bash
+uia-anchor replay sign-in
+
+# Pause instead of auto-relocating when the layout drifts
+uia-anchor replay sign-in --on-ui-change pause --drift-px 48
+
+# Resume after fixing the UI
+uia-anchor resume
+```
+
+Replay exit codes:
+
+| Code | Meaning |
+|------|---------|
+| `0` | Completed successfully |
+| `2` | Paused by an automatic pause condition |
+| `1` | Failed or invalid arguments/store |
+
+---
+
+## CLI reference
+
+### Global options
+
+| Option | Description |
+|--------|-------------|
+| `--version` | Print version and exit |
+| `--store PATH` | Path to macro store JSON (default: `~/.uia_anchor/macros.json`, or `UIA_ANCHOR_STORE` env var) |
+
+### `record NAME`
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `-d, --description TEXT` | `""` | Optional macro description |
+| `--no-hooks` | off | Do not attach OS input hooks (integration/testing mode) |
+| `--duration SECONDS` | `0` | Stop automatically after N seconds; `0` waits for stop hotkey / Ctrl+C |
+| `--stop-hotkey KEYS` | `ctrl+c` | Stop shortcut, e.g. `ctrl+c` or `ctrl+alt+q`; not recorded |
+| `--no-timing` | off | Do not record pauses between steps |
+| `--min-gap-ms MS` | `80` | Ignore pauses shorter than this |
+| `--max-gap-ms MS` | `3000` | Cap recorded pauses at this value |
+
+### `list`, `show NAME`, `validate NAME`
+
+- `list` prints macro summaries.
+- `show NAME` prints the full macro JSON (name or macro id).
+- `validate NAME` prints `{ok, macro_id, name, steps, issues}` and exits `1` if issues exist.
+
+### `doctor`
+
+Prints the environment and health report described in [Diagnostics](#diagnostics-doctor-and-inspect). Exits `0` if `ok` is `true`, otherwise `1`.
+
+### `inspect`
+
+| Option | Description |
+|--------|-------------|
+| `--focused` | Inspect the focused control (default if no option is given) |
+| `--point X Y` | Probe the control at physical screen coordinates X Y |
+| `--query TEXT` | Search live UIA controls by text |
+| `--role ROLE` | Optional normalized role filter for `--query` (e.g. `button`, `edit`) |
+| `--limit N` | Max search results (default `15`) |
+
+All inspect operations are read-only. Non-toggle values are masked in summaries.
+
+### `replay NAME`
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--on-ui-change POLICY` | `relocate` | `relocate`, `pause`, or `fail` |
+| `--drift-px PIXELS` | `48` | Drift threshold in pixels |
+| `--speed FACTOR` | `1.0` | Replay timing multiplier |
+| `--start-step N` | `1` | Start at step index N (1-based) |
+| `--no-verify` | off | Skip post-action verification |
+| `--dry-run` | off | Resolve and plan only; no input is sent |
+
+### `resume`
+
+| Option | Description |
+|--------|-------------|
+| `--dry-run` | Resume in dry-run mode (plan only, no input) |
+
+Reads the persisted paused state next to the store. Exits `2` if paused again.
+
+### `delete NAME`, `export PATH [--name NAME]`, `import PATH [--overwrite]`
+
+- `delete NAME` removes a macro.
+- `export PATH` exports all macros, or only `--name`.
+- `import PATH` imports a macro file (single macro object, `{macros: [...]}`, or a JSON list). Existing macro ids are preserved only with `--overwrite`; otherwise imported duplicates receive a new id.
+
+---
+
+## Python API
+
+### Recording with OS hooks
+
+```python
+from uia_anchor import MacroRecorder, MacroStore
+
+store = MacroStore()
+recorder = MacroRecorder(
+    store=store,
+    stop_hotkey=("ctrl", "c"),
+    capture_timing=True,
+    min_gap_ms=80,
+    max_gap_ms=3000,
+)
+recorder.start("demo")
+# ... user performs actions ...
+summary = recorder.stop(save=True)
+print(summary["steps"], summary["saved"])
+```
+
+### Recording from normalized events (integration/testing)
+
+```python
+from uia_anchor import MacroRecorder, MacroStore
+
+store = MacroStore()
+rec = MacroRecorder(store=store, capture_hooks=False)
+rec.start("demo", start_hooks=False)
+rec.record_demonstration_event({"type": "click", "x": 420, "y": 310})
+rec.record_demonstration_event({"type": "type_text", "text": "hello"})
+rec.record_demonstration_event({"type": "press_key", "key": "enter"})
+rec.stop(save=True)
+```
+
+### Replay, dry-run, and resume
+
+```python
+from uia_anchor import MacroReplayer, MacroStore
+
+store = MacroStore()
+macro = store.require("demo")
+replayer = MacroReplayer(store=store)
+
+# Plan only: no input driver is created
+plan = replayer.replay(macro, dry_run=True)
+print(plan.to_dict())
+
+# Real replay
+result = replayer.replay(
+    macro,
+    on_ui_change="relocate",
+    drift_pause_threshold_px=48.0,
+    verify_post_actions=True,
+)
+print(result.to_dict())
+
+# Resume after automatic pause
+if result.status == "paused":
+    resumed = replayer.resume_paused_replay()
+    print(resumed.to_dict())
+
+# Resume in dry-run, or override the starting step
+# resumed = replayer.resume_paused_replay(dry_run=True)
+# resumed = replayer.resume_paused_replay(start_from_step=2)
+```
+
+### Diagnostics and validation
+
+```python
+from uia_anchor import MacroStore
+from uia_anchor.diagnostics import doctor, inspect_point, inspect_focused, inspect_query
+from uia_anchor.validation import validate_macro
+from uia_anchor.uia_backend import WindowsUIABackend
+
+store = MacroStore()
+print(doctor(store))
+
+backend = WindowsUIABackend()
+print(inspect_focused(backend))
+print(inspect_point(backend, 420, 310))
+print([el.name for el in inspect_query(backend, "Sign in", role="button", limit=5)])
+
+macro = store.require("demo")
+print(validate_macro(macro))
+```
+
+### Custom backend / driver for tests
+
+`MacroRecorder` accepts `backend=...` and `MacroReplayer` accepts `backend=...` and `driver=...`. See `tests/conftest.py` for `FakeBackend` and `FakeDriver`. The test suite runs without a real desktop.
+
+---
+
+## Event input format
+
+`MacroRecorder.record_demonstration_event(event)` accepts dictionaries:
+
+| `type` | Required fields | Optional fields | Resulting step |
+|--------|-----------------|-----------------|----------------|
+| `click` | `x`, `y` | `button` (`left`/`right`/`middle`), `source` (`hook` enables double-click coalescing) | `click` (or `double_click` when coalesced) |
+| `double_click` | `x`, `y` | `button` | `double_click` |
+| `right_click` | `x`, `y` | — | `right_click` |
+| `scroll` | `x`, `y`, `dx`/`dy` | — | `scroll` |
+| `type_text` / `text` | `text` | `x`, `y` fallback for anchor probe | `type_text` |
+| `char` / `type_char` | `char` or `text` | `x`, `y` | Appended to active `type_text` buffer |
+| `press_key` / `key` / `special_key` | `key` | `x`, `y` | `press_key` |
+| `hotkey` | `keys` (list) | `x`, `y` | `hotkey` |
+
+Typing buffers are flushed automatically on clicks, scroll, special keys, hotkeys, and `stop()`. Events targeting password controls or sensitive windows are skipped and counted in `skipped_sensitive`.
+
+---
+
+## Macro file format
+
+Default location: `~/.uia_anchor/macros.json` (override with `--store` or `UIA_ANCHOR_STORE`).
+
+```json
+{
+  "schema_version": 1,
+  "saved_at": 1798400000.0,
+  "macros": [
+    {
+      "schema_version": 1,
+      "macro_id": "a1b2c3d4e5f6",
+      "name": "sign-in",
+      "description": "Sign in to the demo app",
+      "created_at": 1798400000.0,
+      "updated_at": 1798400000.0,
+      "steps": [
+        {
+          "step_index": 1,
+          "action": "click",
+          "x": 420,
+          "y": 310,
+          "button": "left",
+          "text": "",
+          "key": "",
+          "keys": [],
+          "scroll_dx": 0,
+          "scroll_dy": 0,
+          "wait_before_ms": 0,
+          "post_delay_ms": 120,
+          "anchor": {
+            "name": "Sign in",
+            "role": "button",
+            "automation_id": "btnSignIn",
+            "runtime_id": "r:42.12345.1",
+            "control_type_id": 50000,
+            "class_name": "Button",
+            "app_name": "DemoApp",
+            "window_title": "Demo",
+            "role_ordinal": 0,
+            "bbox": {"x": 360, "y": 290, "width": 120, "height": 40},
+            "pressed_before": "",
+            "is_password": false,
+            "sensitive": false
+          },
+          "post_condition": {
+            "expected_toggle_after": "",
+            "expected_focus_automation_id": "",
+            "expected_focus_name": "",
+            "expected_window_title": "",
+            "note": ""
+          },
+          "sensitive": false,
+          "meta": {"source": "demonstration"}
+        }
+      ],
+      "meta": {"apps": ["DemoApp"], "skipped_sensitive": 0}
+    }
+  ]
+}
+```
+
+Paused replay state is saved separately at `<store>.paused.json`, so resuming from a new CLI process works. If the store file is corrupted, it is moved to `<store>.corrupt` and a `StoreError` is raised.
+
+---
+
+## Diagnostics: doctor and inspect
+
+`uia-anchor doctor` returns a JSON object with:
+
+- `ok`: boolean summary (UIA dependency present, live UIA accessible, store readable)
+- `version`, `python`, `platform`, `is_windows`, `is_admin`, `dpi_awareness`
+- `dependencies`: availability of `uiautomation`, `pynput`, `PIL`
+- `store`: path, existence, macro count, paused replay flag and paused metadata
+- `foreground`: foreground app name, window title, focused control summary
+- `live_uia`: `{ok, error}`
+
+`inspect` outputs a normalized element summary:
+
+```json
+{
+  "role": "button",
+  "name": "Sign in",
+  "automation_id": "btnSignIn",
+  "runtime_id": "r:42.12345.1",
+  "control_type_id": 50000,
+  "class_name": "Button",
+  "bbox": {"x": 360, "y": 290, "width": 120, "height": 40},
+  "enabled": true,
+  "focused": false,
+  "is_password": false,
+  "value": "",
+  "app_name": "DemoApp",
+  "window_title": "Demo"
+}
+```
+
+Non-toggle control values are intentionally masked in the diagnostic summary.
+
+---
+
+## Replay behavior and policies
+
+### Policy `on_ui_change`
+
+| Policy | Behavior |
+|--------|----------|
+| `relocate` (default) | Use the live target location when found by UIA even if drift exceeds threshold. If the target cannot be found at all, pause and persist state. |
+| `pause` | Pause before acting if drift exceeds threshold, pre-state mismatches, target is missing/disabled, or a post-condition fails. |
+| `fail` | Return `status: "failed"` with a reason for drift, missing/disabled target, pre-state mismatch, or post-condition failure. |
+
+### Verification details
+
+- **Anchor resolution:** candidates are scored by exact `runtime_id` → `automation_id` → `name` tokens → role → class/control type → proximity to the recorded bbox/app/window.
+- **Drift:** Euclidean distance between the recorded anchor center and the resolved control center. Default threshold is 48 px.
+- **Pre-state:** if the recorded anchor had `pressed_before` (`pressed=on` or `pressed=off`) and the live target exposes a toggle state, a mismatch pauses (or fails under `fail`).
+- **Post-condition:** after an action, verifies `expected_toggle_after` strictly; unreadable toggle state is a failure, not a pass. Focus checks fail with `focus_unavailable` if no focused element can be read.
+- **Post-condition failure after action:** pause state records `after_action: true` and `resume_from_step = current + 1`, so resuming never repeats the already-executed click. Re-run with `--start-step N` to retry that step deliberately.
+- **Manual pause/stop:** `request_pause()`, `resume_manual()`, and `request_stop()` are available on `MacroReplayer`.
+
+### Replay result
+
+`ReplayResult.to_dict()` fields:
+
+`ok`, `status` (`completed`/`paused`/`failed`), `macro_id`, `macro_name`, `steps_done`, `total_steps`, `paused_on_step`, `reason`, `dry_run`, `log`.
+
+Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `anchor_missing`, `target_disabled`, `pre_state_mismatch`, `post_condition_failed`, `paused`, `failed`.
+
+---
+
+## Security and privacy
+
+- **Password fields are never recorded:** UIA `IsPassword`, password-related names/automation ids, masked values (`•••`), and known password-manager/incognito window titles are skipped. Skipped events increment `skipped_sensitive`.
+- **Sensitive steps cannot be replayed:** if an imported macro contains a step or anchor marked `sensitive` or `is_password`, replay fails with `sensitive_step_not_replayable`.
+- **No typed text in replay logs:** log entries record action names, counts, points, scores, and timing metadata; not the typed string.
+- **Diagnostics mask values:** `doctor` and `inspect` only expose toggle states (`pressed=on/off`), not arbitrary text values.
+- **Local-only storage:** no telemetry or network calls. Macro JSON files are stored in plaintext by default; protect your user profile/disk accordingly.
+- **Review imported macros:** a macro is a sequence of input actions. Import macros only from sources you trust.
+- **Privilege boundary:** UIAAnchor does not bypass Windows security controls. Elevated apps require an elevated process; UIPI restrictions still apply.
+- **Stop hotkey is not recorded:** in CLI mode the stop shortcut triggers stop without adding a macro step.
+
+---
+
+## Known limitations
+
+- Applications running elevated (Administrator) cannot be inspected or driven from a normal-integrity process due to UIPI.
+- Canvas, remote desktop sessions, games, and owner-drawn controls may not expose a UIA tree; such steps fall back to recorded coordinates only.
+- Virtualized web lists may reuse control instances; prefer stable text/`automation_id` anchors and validate before relying on long macros.
+- Mixed-DPI multi-monitor setups can still have edge cases, although UIAAnchor enables per-monitor DPI awareness. UIA bounding rectangles are physical pixels.
+- Windows-only runtime: `WindowsUIABackend` requires Windows and the `uiautomation` package. Tests run on any OS with fakes.
+- UIA text extraction may be slow on very large trees; default recording does not walk the full tree per click, and replay searches are bounded.
+- The macro store is not encrypted.
+- No OCR/computer-vision fallback is built in; coordinate-only anchors are used when UIA identity is unavailable.
+
+---
+
+## Project structure
+
+```text
+uia-anchor/
+├── .github/workflows/tests.yml   # Windows CI: ruff + pytest
+├── CHANGELOG.md
+├── LICENSE
+├── README.md
+├── pyproject.toml
+├── src/uia_anchor/
+│   ├── __init__.py               # public API exports + version
+│   ├── __main__.py               # python -m uia_anchor
+│   ├── cli.py                    # uia-anchor CLI commands
+│   ├── diagnostics.py            # doctor / inspect helpers
+│   ├── input_driver.py           # PynputInputDriver playback abstraction
+│   ├── models.py                 # BBox, UIElement, anchors, steps, macro, ReplayResult
+│   ├── recorder.py               # MacroRecorder (hooks + normalized event API)
+│   ├── replayer.py               # MacroReplayer (re-ground, drift, pause/resume, dry-run)
+│   ├── storage.py                # atomic MacroStore + paused replay state
+│   ├── uia_backend.py            # Windows UIA backend, scoring, resolve/wait
+│   ├── validation.py             # macro validation
+│   └── verify.py                 # privacy checks, ordinal, post-condition verification
+└── tests/
+    ├── conftest.py               # FakeBackend, FakeDriver, element builder
+    ├── test_anchor_and_scoring.py
+    ├── test_recorder.py
+    ├── test_replayer.py
+    ├── test_storage_cli.py
+    └── test_upgrade_v02.py
+```
+
+Public exports from `uia_anchor`:
+
+`BBox`, `MacroRecorder`, `MacroReplayer`, `MacroStep`, `MacroStore`, `ReplayResult`, `UIAElementAnchor`, `UIAPostCondition`, `UIElement`, `UserMacro`, `__version__`.
+
+---
+
+## Development and testing
+
+Run tests:
+
+```bash
+pytest
+# or explicitly
+PYTHONPATH=src python -m pytest
+```
+
+Run lint:
+
+```bash
+ruff check src tests
+```
+
+Current status: **53 tests passing**, `ruff check` clean.
+
+CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
+
+1. `pip install -e ".[dev]"`
+2. `ruff check src tests`
+3. `pytest`
+
+Environment variables:
+
+| Variable | Description |
+|----------|-------------|
+| `UIA_ANCHOR_STORE` | Override default macro store path (`~/.uia_anchor/macros.json`) |
+
+---
+
+## Troubleshooting
+
+- **`doctor` reports `live_uia.ok = false` or `is_admin = false`:**
+  - Install dependencies with `pip install -e .`.
+  - Run from an interactive Windows desktop session.
+  - If targeting an Administrator app, launch your terminal/UIAAnchor as Administrator.
+- **Replay pauses with `anchor_missing`:**
+  - The recorded control is not in the live UIA tree. Inspect the current screen with `uia-anchor inspect --query ...` or `--point X Y`, then resume after fixing the UI.
+- **Replay pauses with `layout_drift_paused`:**
+  - The target moved further than `--drift-px`. Use `--on-ui-change relocate` to follow it automatically, or fix the layout and `resume`.
+- **Replay fails with `toggle_mismatch`:**
+  - The control did not reach the recorded expected state. Check whether the click actually applied, whether the control exposes a toggle pattern, and whether an animation needed a longer wait (`post_verify_timeout_ms` in API).
+- **Replay fails with `sensitive_step_not_replayable`:**
+  - An imported macro contains a step marked sensitive/password; it will not be executed by design.
+- **`resume` says `no_paused_replay`:**
+  - No paused state exists next to the store being used. Check `--store` path / `UIA_ANCHOR_STORE`.
+- **`import` reports duplicate/renamed macro:**
+  - A macro with the same id already exists. Use `--overwrite` to replace it, or accept the new imported id.
+
+---
+
+## License
+
+MIT License. Copyright (c) 2026 minhchi002. See [LICENSE](LICENSE) for the full text.

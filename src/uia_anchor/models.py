@@ -1,0 +1,468 @@
+"""Data models for UIAAnchor macros, anchors, post-conditions and replay results."""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+import unicodedata
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+TOGGLE_ON = "pressed=on"
+TOGGLE_OFF = "pressed=off"
+
+_EDITABLE_ROLES = frozenset(
+    {"edit", "textfield", "axtextfield", "axtextarea", "combobox", "searchbox", "document"}
+)
+_OPPOSITE_POLARITY = (
+    ("like", "unlike", "thich", "bo thich"),
+    ("subscribe", "unsubscribe", "dang ky", "huy dang ky"),
+    ("follow", "unfollow", "theo doi", "bo theo doi"),
+    ("play", "pause", "phat", "tam dung"),
+    ("mute", "unmute", "tat tieng", "bat tieng"),
+    ("on", "off", "bat", "tat"),
+    ("enable", "disable", "kich hoat", "vo hieu hoa"),
+    ("show", "hide", "hien", "an"),
+)
+
+
+def normalize_text(text: str) -> str:
+    """Case-fold and strip Vietnamese/Unicode accents for fuzzy UIA matching."""
+    raw = (text or "").casefold().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFD", raw)
+    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", plain).strip()
+
+
+def tokenize(text: str, *, min_len: int = 2) -> set[str]:
+    return {tok for tok in normalize_text(text).split() if len(tok) >= min_len}
+
+
+def _norm_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", normalize_text(text))
+
+
+def _parse_pressed(value: str | None) -> str:
+    raw = (value or "").strip().casefold()
+    if raw in (TOGGLE_ON, "on", "true", "pressed", "checked"):
+        return TOGGLE_ON
+    if raw in (TOGGLE_OFF, "off", "false", "unpressed", "unchecked"):
+        return TOGGLE_OFF
+    return ""
+
+
+def _int_field(raw: dict[str, Any], key: str, default: int) -> int:
+    value = raw.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _opposite_polarity(name_a: str, name_b: str) -> bool:
+    a = normalize_text(name_a)
+    b = normalize_text(name_b)
+    if not a or not b or a == b:
+        return False
+    for group in _OPPOSITE_POLARITY:
+        for idx in range(0, len(group) - 1, 2):
+            left, right = group[idx], group[idx + 1]
+            if (left in a and right in b and right not in a) or (right in a and left in b and left not in a):
+                return True
+    return False
+
+
+@dataclass
+class BBox:
+    x: int = 0
+    y: int = 0
+    width: int = 0
+    height: int = 0
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return int(round(self.x + self.width / 2.0)), int(round(self.y + self.height / 2.0))
+
+    @property
+    def area(self) -> int:
+        return max(0, self.width) * max(0, self.height)
+
+    def contains(self, px: int, py: int, *, pad: int = 0) -> bool:
+        return (
+            self.x - pad <= px <= self.x + self.width + pad
+            and self.y - pad <= py <= self.y + self.height + pad
+        )
+
+    def distance_to(self, px: int, py: int) -> float:
+        cx, cy = self.center
+        return math.hypot(px - cx, py - cy)
+
+    def to_dict(self) -> dict[str, int]:
+        return {"x": int(self.x), "y": int(self.y), "width": int(self.width), "height": int(self.height)}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> BBox:
+        raw = data if isinstance(data, dict) else {}
+        return cls(
+            x=int(raw.get("x") or 0),
+            y=int(raw.get("y") or 0),
+            width=int(raw.get("width") or 0),
+            height=int(raw.get("height") or 0),
+        )
+
+
+@dataclass
+class UIElement:
+    """Normalized snapshot of a Windows UIA control."""
+
+    role: str = ""
+    name: str = ""
+    value: str = ""
+    automation_id: str = ""
+    runtime_id: str = ""
+    control_type_id: int = 0
+    class_name: str = ""
+    bbox: BBox = field(default_factory=BBox)
+    enabled: bool = True
+    focused: bool = False
+    is_password: bool = False
+    app_name: str = ""
+    window_title: str = ""
+    source: str = "uia"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "role": self.role,
+            "name": self.name,
+            "value": self.value,
+            "automation_id": self.automation_id,
+            "runtime_id": self.runtime_id,
+            "control_type_id": self.control_type_id,
+            "class_name": self.class_name,
+            "bbox": self.bbox.to_dict(),
+            "enabled": self.enabled,
+            "focused": self.focused,
+            "is_password": self.is_password,
+            "app_name": self.app_name,
+            "window_title": self.window_title,
+            "source": self.source,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> UIElement:
+        raw = data if isinstance(data, dict) else {}
+        return cls(
+            role=str(raw.get("role") or ""),
+            name=str(raw.get("name") or ""),
+            value=str(raw.get("value") or ""),
+            automation_id=str(raw.get("automation_id") or ""),
+            runtime_id=str(raw.get("runtime_id") or ""),
+            control_type_id=int(raw.get("control_type_id") or 0),
+            class_name=str(raw.get("class_name") or ""),
+            bbox=BBox.from_dict(raw.get("bbox") if isinstance(raw.get("bbox"), dict) else {}),
+            enabled=bool(raw.get("enabled", True)),
+            focused=bool(raw.get("focused", False)),
+            is_password=bool(raw.get("is_password", False)),
+            app_name=str(raw.get("app_name") or ""),
+            window_title=str(raw.get("window_title") or ""),
+            source=str(raw.get("source") or "uia"),
+        )
+
+
+@dataclass
+class UIAElementAnchor:
+    """Semantic identity captured for a single control at record time."""
+
+    name: str = ""
+    role: str = ""
+    automation_id: str = ""
+    runtime_id: str = ""
+    control_type_id: int = 0
+    class_name: str = ""
+    app_name: str = ""
+    window_title: str = ""
+    role_ordinal: int = 0
+    bbox: BBox = field(default_factory=BBox)
+    pressed_before: str = ""
+    is_password: bool = False
+    sensitive: bool = False
+
+    @classmethod
+    def from_element(
+        cls,
+        element: UIElement,
+        *,
+        ordinal: int = 0,
+        pressed_before: str = "",
+        sensitive: bool = False,
+    ) -> UIAElementAnchor:
+        return cls(
+            name=(element.name or "").strip()[:160],
+            role=(element.role or "").strip().casefold()[:48],
+            automation_id=(element.automation_id or "").strip()[:120],
+            runtime_id=(element.runtime_id or "").strip()[:80],
+            control_type_id=int(element.control_type_id or 0),
+            class_name=(element.class_name or "").strip()[:120],
+            app_name=(element.app_name or "").strip()[:120],
+            window_title=(element.window_title or "").strip()[:160],
+            role_ordinal=int(ordinal or 0),
+            bbox=BBox.from_dict(element.bbox.to_dict()),
+            pressed_before=_parse_pressed(pressed_before or element.value),
+            is_password=bool(element.is_password),
+            sensitive=bool(sensitive),
+        )
+
+    @property
+    def display_name(self) -> str:
+        return self.name or self.automation_id or self.role or "unknown"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "role": self.role,
+            "automation_id": self.automation_id,
+            "runtime_id": self.runtime_id,
+            "control_type_id": self.control_type_id,
+            "class_name": self.class_name,
+            "app_name": self.app_name,
+            "window_title": self.window_title,
+            "role_ordinal": self.role_ordinal,
+            "bbox": self.bbox.to_dict(),
+            "pressed_before": self.pressed_before,
+            "is_password": self.is_password,
+            "sensitive": self.sensitive,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> UIAElementAnchor:
+        raw = data if isinstance(data, dict) else {}
+        return cls(
+            name=str(raw.get("name") or ""),
+            role=str(raw.get("role") or ""),
+            automation_id=str(raw.get("automation_id") or ""),
+            runtime_id=str(raw.get("runtime_id") or ""),
+            control_type_id=int(raw.get("control_type_id") or 0),
+            class_name=str(raw.get("class_name") or ""),
+            app_name=str(raw.get("app_name") or ""),
+            window_title=str(raw.get("window_title") or ""),
+            role_ordinal=int(raw.get("role_ordinal") or 0),
+            bbox=BBox.from_dict(raw.get("bbox") if isinstance(raw.get("bbox"), dict) else {}),
+            pressed_before=_parse_pressed(raw.get("pressed_before")),
+            is_password=bool(raw.get("is_password", False)),
+            sensitive=bool(raw.get("sensitive", False)),
+        )
+
+
+@dataclass
+class UIAPostCondition:
+    """Expected UI state observed after a recorded action; checked again during replay."""
+
+    expected_toggle_after: str = ""
+    expected_focus_automation_id: str = ""
+    expected_focus_name: str = ""
+    expected_window_title: str = ""
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "expected_toggle_after": self.expected_toggle_after,
+            "expected_focus_automation_id": self.expected_focus_automation_id,
+            "expected_focus_name": self.expected_focus_name,
+            "expected_window_title": self.expected_window_title,
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> UIAPostCondition:
+        raw = data if isinstance(data, dict) else {}
+        return cls(
+            expected_toggle_after=_parse_pressed(raw.get("expected_toggle_after")),
+            expected_focus_automation_id=str(raw.get("expected_focus_automation_id") or ""),
+            expected_focus_name=str(raw.get("expected_focus_name") or ""),
+            expected_window_title=str(raw.get("expected_window_title") or ""),
+            note=str(raw.get("note") or ""),
+        )
+
+    def is_empty(self) -> bool:
+        return not any(
+            (
+                self.expected_toggle_after,
+                self.expected_focus_automation_id,
+                self.expected_focus_name,
+                self.expected_window_title,
+            )
+        )
+
+
+@dataclass
+class MacroStep:
+    step_index: int = 1
+    action: str = "click"  # click | double_click | right_click | type_text | press_key | hotkey | scroll
+    x: int = 0
+    y: int = 0
+    button: str = "left"
+    text: str = ""
+    key: str = ""
+    keys: list[str] = field(default_factory=list)
+    scroll_dx: int = 0
+    scroll_dy: int = 0
+    wait_before_ms: int = 0
+    post_delay_ms: int = 120
+    anchor: UIAElementAnchor | None = None
+    post_condition: UIAPostCondition = field(default_factory=UIAPostCondition)
+    sensitive: bool = False
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "step_index": self.step_index,
+            "action": self.action,
+            "x": self.x,
+            "y": self.y,
+            "button": self.button,
+            "text": self.text,
+            "key": self.key,
+            "keys": list(self.keys),
+            "scroll_dx": self.scroll_dx,
+            "scroll_dy": self.scroll_dy,
+            "wait_before_ms": self.wait_before_ms,
+            "post_delay_ms": self.post_delay_ms,
+            "anchor": self.anchor.to_dict() if self.anchor is not None else None,
+            "post_condition": self.post_condition.to_dict(),
+            "sensitive": self.sensitive,
+            "meta": dict(self.meta),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None, default_index: int = 1) -> MacroStep:
+        raw = data if isinstance(data, dict) else {}
+        anchor_raw = raw.get("anchor")
+        return cls(
+            step_index=_int_field(raw, "step_index", default_index),
+            action=str(raw.get("action") or "click"),
+            x=_int_field(raw, "x", 0),
+            y=_int_field(raw, "y", 0),
+            button=str(raw.get("button") or "left"),
+            text=str(raw.get("text") or ""),
+            key=str(raw.get("key") or ""),
+            keys=[str(k) for k in (raw.get("keys") or []) if str(k)],
+            scroll_dx=_int_field(raw, "scroll_dx", 0),
+            scroll_dy=_int_field(raw, "scroll_dy", 0),
+            wait_before_ms=_int_field(raw, "wait_before_ms", 0),
+            post_delay_ms=_int_field(raw, "post_delay_ms", 120),
+            anchor=UIAElementAnchor.from_dict(anchor_raw) if isinstance(anchor_raw, dict) else None,
+            post_condition=UIAPostCondition.from_dict(
+                raw.get("post_condition") if isinstance(raw.get("post_condition"), dict) else {}
+            ),
+            sensitive=bool(raw.get("sensitive", False)),
+            meta=dict(raw.get("meta") or {}) if isinstance(raw.get("meta"), dict) else {},
+        )
+
+
+@dataclass
+class UserMacro:
+    macro_id: str = ""
+    name: str = ""
+    description: str = ""
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+    schema_version: int = 1
+    steps: list[MacroStep] = field(default_factory=list)
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def new(cls, name: str, *, description: str = "", steps: list[MacroStep] | None = None) -> UserMacro:
+        now = time.time()
+        macro = cls(
+            macro_id=uuid.uuid4().hex[:12],
+            name=(name or "macro").strip(),
+            description=description.strip(),
+            created_at=now,
+            updated_at=now,
+            steps=list(steps or []),
+        )
+        macro.reindex()
+        return macro
+
+    def reindex(self) -> None:
+        for idx, step in enumerate(self.steps, start=1):
+            step.step_index = idx
+
+    def summary_dict(self) -> dict[str, Any]:
+        apps = sorted({s.anchor.app_name for s in self.steps if s.anchor and s.anchor.app_name})
+        actions = sorted({s.action for s in self.steps if s.action})
+        return {
+            "macro_id": self.macro_id,
+            "name": self.name,
+            "description": self.description,
+            "steps": len(self.steps),
+            "actions": actions,
+            "apps": apps,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "macro_id": self.macro_id,
+            "name": self.name,
+            "description": self.description,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "steps": [step.to_dict() for step in self.steps],
+            "meta": dict(self.meta),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> UserMacro:
+        raw = data if isinstance(data, dict) else {}
+        steps = [
+            MacroStep.from_dict(item, default_index=idx)
+            for idx, item in enumerate(raw.get("steps") or [], start=1)
+            if isinstance(item, dict)
+        ]
+        macro = cls(
+            macro_id=str(raw.get("macro_id") or uuid.uuid4().hex[:12]),
+            name=str(raw.get("name") or "macro"),
+            description=str(raw.get("description") or ""),
+            created_at=float(raw.get("created_at") or time.time()),
+            updated_at=float(raw.get("updated_at") or time.time()),
+            schema_version=int(raw.get("schema_version") or 1),
+            steps=steps,
+            meta=dict(raw.get("meta") or {}) if isinstance(raw.get("meta"), dict) else {},
+        )
+        macro.reindex()
+        return macro
+
+
+@dataclass
+class ReplayResult:
+    ok: bool = False
+    status: str = "failed"  # completed | paused | failed
+    macro_id: str = ""
+    macro_name: str = ""
+    steps_done: int = 0
+    total_steps: int = 0
+    paused_on_step: int = 0
+    reason: str = ""
+    dry_run: bool = False
+    log: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "macro_id": self.macro_id,
+            "macro_name": self.macro_name,
+            "steps_done": self.steps_done,
+            "total_steps": self.total_steps,
+            "paused_on_step": self.paused_on_step,
+            "reason": self.reason,
+            "dry_run": self.dry_run,
+            "log": list(self.log),
+        }
