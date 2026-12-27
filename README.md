@@ -149,7 +149,6 @@ next step / completed
 - Runtime dependencies:
   - `uiautomation>=2.0.18` (Windows only)
   - `pynput>=1.7.6`
-  - `Pillow>=10.0`
 - Run UIAAnchor at the same integrity level as the target application. To inspect or automate an elevated (Administrator) app, UIAAnchor must also run elevated; otherwise Windows UIPI blocks access to its UIA tree.
 - UI Automation accessibility on Chromium-based apps is typically enabled automatically when a UIA client queries them.
 
@@ -519,7 +518,7 @@ Paused replay state is saved separately at `<store>.paused.json`, so resuming fr
 
 - `ok`: boolean summary (UIA dependency present, live UIA accessible, store readable)
 - `version`, `python`, `platform`, `is_windows`, `is_admin`, `dpi_awareness`
-- `dependencies`: availability of `uiautomation`, `pynput`, `PIL`
+- `dependencies`: availability of `uiautomation` and `pynput`
 - `store`: path, existence, macro count, paused replay flag and paused metadata
 - `foreground`: foreground app name, window title, focused control summary
 - `live_uia`: `{ok, error}`

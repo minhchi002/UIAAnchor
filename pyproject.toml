@@ -19,7 +19,6 @@ classifiers = [
   "Topic :: Software Development :: User Interfaces",
 ]
 dependencies = [
-  "Pillow>=10.0",
   "pynput>=1.7.6",
   "uiautomation>=2.0.18; sys_platform == 'win32'",
 ]

@@ -85,7 +85,6 @@ def doctor(store: MacroStore, *, backend: UIABackend | None = None) -> dict[str,
     deps = {
         "uiautomation": _module_available("uiautomation"),
         "pynput": _module_available("pynput"),
-        "PIL": _module_available("PIL"),
     }
     store_info: dict[str, Any] = {
         "path": str(store.path),

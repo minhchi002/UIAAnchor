@@ -3,7 +3,7 @@
 ## 0.2.0 — 2026-12-28
 
 ### Added
-- `doctor`: checks Python/Windows environment, admin status, DPI awareness, dependencies (`uiautomation`, `pynput`, `PIL`), macro store, paused replay state, and live UIA context; outputs a read-only JSON report.
+- `doctor`: checks Python/Windows environment, admin status, DPI awareness, dependencies (`uiautomation`, `pynput`), macro store, paused replay state, and live UIA context; outputs a read-only JSON report.
 - `inspect`: read-only UIA inspection for the focused control (`--focused`), a screen point (`--point X Y`), or a search query (`--query ... --role ...`).
 - `validate`: checks action names, required fields, delays, zero scroll deltas, and sensitive steps before replay.
 - `replay --dry-run` / `resume --dry-run`: resolves live targets, computes drift, and emits `dry_run_plan` entries without creating an InputDriver or sending mouse/keyboard input.
@@ -25,6 +25,7 @@
 - Coordinate-only steps preserve the exact recorded click point instead of the anchor bbox center.
 - Typing anchor reuse and opt-in role ordinal capture reduce recording overhead.
 - UIA backend prefers focused editable controls when point probing hits a wrapper/container, and enables per-monitor DPI awareness.
+- Removed the unused `Pillow` runtime dependency.
 
 ## 0.1.0 — 2026-12-28
 
