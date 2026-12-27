@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- README status badges (CI, latest release, downloads, license, Python).
+- `samples/` with three importable macro templates (`search-demo`, `profile-form-demo`, `ocr-fallback-demo`) and usage README.
+- Portable WinGet package manifest under `packaging/winget/manifests/m/minhchi002/UIAAnchor/0.6.0/` (with SHA-256 of `UIAAnchor.exe`).
+- Launch kit in `docs/launch/`: Reddit/Show HN/Dev.to posts (English) and Facebook/Viblo posts (Vietnamese).
+- `docs/PUBLISHING.md` covering GitHub Release assets, PyPI token/trusted-publishing instructions, and WinGet submission steps.
+
 ## 0.6.0 — 2026-12-28
 
 ### Added

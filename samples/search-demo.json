@@ -1,0 +1,185 @@
+{
+  "schema_version": 1,
+  "macro_id": "d257bef2c02c",
+  "name": "search-demo",
+  "description": "Template: click a search box, type a query, and press Enter.",
+  "created_at": 1798403864.7235184,
+  "updated_at": 1798403864.7235184,
+  "steps": [
+    {
+      "step_index": 1,
+      "action": "click",
+      "x": 410,
+      "y": 198,
+      "button": "left",
+      "text": "",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 0,
+      "post_delay_ms": 120,
+      "anchor": {
+        "name": "Search",
+        "role": "edit",
+        "automation_id": "searchBox",
+        "runtime_id": "r:10.1",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Search",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 300,
+          "y": 180,
+          "width": 220,
+          "height": 36
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    },
+    {
+      "step_index": 2,
+      "action": "type_text",
+      "x": 0,
+      "y": 0,
+      "button": "left",
+      "text": "UIAAnchor",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 150,
+      "post_delay_ms": 100,
+      "anchor": {
+        "name": "Search",
+        "role": "edit",
+        "automation_id": "searchBox",
+        "runtime_id": "r:10.1",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Search",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 300,
+          "y": 180,
+          "width": 220,
+          "height": 36
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    },
+    {
+      "step_index": 3,
+      "action": "press_key",
+      "x": 0,
+      "y": 0,
+      "button": "left",
+      "text": "",
+      "key": "enter",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 0,
+      "post_delay_ms": 120,
+      "anchor": {
+        "name": "Search",
+        "role": "edit",
+        "automation_id": "searchBox",
+        "runtime_id": "r:10.1",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Search",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 300,
+          "y": 180,
+          "width": 220,
+          "height": 36
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    }
+  ],
+  "meta": {}
+}

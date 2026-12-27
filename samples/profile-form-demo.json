@@ -1,0 +1,301 @@
+{
+  "schema_version": 1,
+  "macro_id": "ea7db99b14b6",
+  "name": "profile-form-demo",
+  "description": "Template: fill a name and notes field, then click Save (no password fields).",
+  "created_at": 1798403864.7246327,
+  "updated_at": 1798403864.7246327,
+  "steps": [
+    {
+      "step_index": 1,
+      "action": "click",
+      "x": 420,
+      "y": 176,
+      "button": "left",
+      "text": "",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 0,
+      "post_delay_ms": 120,
+      "anchor": {
+        "name": "Full name",
+        "role": "edit",
+        "automation_id": "fullName",
+        "runtime_id": "r:11.1",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Profile",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 300,
+          "y": 160,
+          "width": 260,
+          "height": 32
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    },
+    {
+      "step_index": 2,
+      "action": "type_text",
+      "x": 0,
+      "y": 0,
+      "button": "left",
+      "text": "Demo User",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 120,
+      "post_delay_ms": 100,
+      "anchor": {
+        "name": "Full name",
+        "role": "edit",
+        "automation_id": "fullName",
+        "runtime_id": "r:11.1",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Profile",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 300,
+          "y": 160,
+          "width": 260,
+          "height": 32
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    },
+    {
+      "step_index": 3,
+      "action": "click",
+      "x": 420,
+      "y": 260,
+      "button": "left",
+      "text": "",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 0,
+      "post_delay_ms": 120,
+      "anchor": {
+        "name": "Notes",
+        "role": "edit",
+        "automation_id": "notes",
+        "runtime_id": "r:11.2",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Profile",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 300,
+          "y": 230,
+          "width": 320,
+          "height": 80
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    },
+    {
+      "step_index": 4,
+      "action": "type_text",
+      "x": 0,
+      "y": 0,
+      "button": "left",
+      "text": "Recorded with UIAAnchor",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 120,
+      "post_delay_ms": 100,
+      "anchor": {
+        "name": "Notes",
+        "role": "edit",
+        "automation_id": "notes",
+        "runtime_id": "r:11.2",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Profile",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 300,
+          "y": 230,
+          "width": 320,
+          "height": 80
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    },
+    {
+      "step_index": 5,
+      "action": "click",
+      "x": 575,
+      "y": 358,
+      "button": "left",
+      "text": "",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 0,
+      "post_delay_ms": 150,
+      "anchor": {
+        "name": "Save",
+        "role": "button",
+        "automation_id": "btnSave",
+        "runtime_id": "r:11.3",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "DemoApp",
+        "window_title": "Demo — Profile",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 520,
+          "y": 340,
+          "width": 110,
+          "height": 36
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "",
+        "ocr_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    }
+  ],
+  "meta": {}
+}

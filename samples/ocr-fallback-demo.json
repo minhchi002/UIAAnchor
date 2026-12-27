@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "macro_id": "e95e75d0ff05",
+  "name": "ocr-fallback-demo",
+  "description": "Template: click a Submit button; replay falls back to OCR text if UIA cannot find the control.",
+  "created_at": 1798403864.7254674,
+  "updated_at": 1798403864.7254674,
+  "steps": [
+    {
+      "step_index": 1,
+      "action": "click",
+      "x": 430,
+      "y": 318,
+      "button": "left",
+      "text": "",
+      "key": "",
+      "keys": [],
+      "scroll_dx": 0,
+      "scroll_dy": 0,
+      "wait_before_ms": 0,
+      "post_delay_ms": 150,
+      "anchor": {
+        "name": "Submit",
+        "role": "button",
+        "automation_id": "btnSubmit",
+        "runtime_id": "r:12.1",
+        "control_type_id": 0,
+        "class_name": "",
+        "app_name": "",
+        "window_title": "",
+        "role_ordinal": 0,
+        "bbox": {
+          "x": 380,
+          "y": 300,
+          "width": 100,
+          "height": 36
+        },
+        "pressed_before": "",
+        "is_password": false,
+        "sensitive": false,
+        "ocr_text": "Submit",
+        "ocr_bbox": {
+          "x": 398,
+          "y": 308,
+          "width": 64,
+          "height": 20
+        },
+        "image_template": "",
+        "image_bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "image_offset": []
+      },
+      "post_condition": {
+        "expected_toggle_after": "",
+        "expected_focus_automation_id": "",
+        "expected_focus_name": "",
+        "expected_window_title": "",
+        "note": ""
+      },
+      "sensitive": false,
+      "meta": {}
+    }
+  ],
+  "meta": {}
+}

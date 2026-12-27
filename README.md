@@ -1,5 +1,11 @@
 # UIAAnchor
 
+[![tests](https://img.shields.io/github/actions/workflow/status/minhchi002/UIAAnchor/tests.yml?branch=main&label=tests)](https://github.com/minhchi002/UIAAnchor/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/minhchi002/UIAAnchor)](https://github.com/minhchi002/UIAAnchor/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/minhchi002/UIAAnchor/total)](https://github.com/minhchi002/UIAAnchor/releases)
+[![license](https://img.shields.io/github/license/minhchi002/UIAAnchor)](LICENSE)
+[![python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
+
 **Record once. Replay reliably with real-time Windows UIA verification.**
 
 ![UIAAnchor demo](docs/demo.gif)
@@ -18,6 +24,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 - **What is included:** the single-file executable bundles the UIA backend, `pynput`, the drag-and-drop GUI, offline OCR (`winocr`), and offline image-template matching (`numpy` + Pillow).
 - **SmartScreen note:** the executable is not code-signed (no paid signing certificate), so Windows may show a SmartScreen prompt. Choose **More info → Run anyway**.
 - **Python package:** download the wheel/sdist assets from the same Release, or install from source using the steps below.
+- **WinGet:** a portable WinGet package manifest is prepared under `packaging/winget/` (not yet submitted to `microsoft/winget-pkgs`; see [docs/PUBLISHING.md](docs/PUBLISHING.md) for submission steps and verification).
 
 ---
 
@@ -328,6 +335,16 @@ uia-anchor replay sign-in --dry-run
 ```
 
 The output includes `dry_run: true` and a log entry per step such as `dry_run_plan` with the resolved point, drift, anchor score, and whether post-condition verification would run.
+
+### Sample macros
+
+Ready-to-import templates live in [`samples/`](samples/README.md):
+
+- `samples/search-demo.json` — click a search field, type a query, press Enter.
+- `samples/profile-form-demo.json` — fill non-password form fields and save.
+- `samples/ocr-fallback-demo.json` — click a button with OCR fallback metadata.
+
+Import one through the GUI (**Import JSON**) or with `uia-anchor import samples/search-demo.json`; review and edit anchors before replaying against your own applications.
 
 ### 7. Replay for real
 
@@ -766,11 +783,15 @@ uia-anchor/
 ├── pyproject.toml
 ├── docs/
 │   ├── demo.gif                  # illustrative demo animation (shown at top of README)
-│   └── demo.png                  # static preview frame
+│   ├── demo.png                  # static preview frame
+│   ├── PUBLISHING.md             # PyPI + WinGet + GitHub Release publishing guide
+│   └── launch/                   # ready-to-adapt launch posts (EN + VI)
 ├── packaging/
 │   ├── build_exe.ps1             # PyInstaller build script for UIAAnchor.exe
 │   ├── generate_demo_gif.py      # regenerates docs/demo.gif with Pillow
-│   └── windows_entry.py          # exe entry point (GUI by default, CLI args forwarded)
+│   ├── windows_entry.py          # exe entry point (GUI by default, CLI args forwarded)
+│   └── winget/                   # portable WinGet manifest for minhchi002.UIAAnchor 0.6.0
+├── samples/                      # sample macro templates + README
 ├── src/uia_anchor/
 │   ├── __init__.py               # public API exports + version
 │   ├── __main__.py               # python -m uia_anchor

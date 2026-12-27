@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: minhchi002.UIAAnchor
+PackageVersion: 0.6.0
+InstallerType: portable
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/minhchi002/UIAAnchor/releases/download/v0.6.0/UIAAnchor.exe
+    InstallerSha256: EF8EE3ED686A87D5907B0A6FB0F21FA222EFD228A7B9E0BFAAECB42283472FC7
+    PortableCommandAlias: UIAAnchor
+ManifestType: installer
+ManifestVersion: 1.10.0
