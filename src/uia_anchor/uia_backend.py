@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sys
+import threading
 import time
 from collections import deque
 from typing import Any, Protocol
@@ -18,6 +19,7 @@ from uia_anchor.models import (
     BBox,
     UIAElementAnchor,
     UIElement,
+    compute_family_key,
     has_opposite_polarity,
     normalize_text,
     tokenize,
@@ -51,6 +53,248 @@ _ROLE_SUFFIX_RE = re.compile(r"control$")
 _EDITABLE_ROLES = frozenset({"edit", "textfield", "axtextfield", "axtextarea", "combobox", "searchbox", "document"})
 _GENERIC_CONTAINER_ROLES = frozenset({"custom", "group", "pane", "document", "text", "unknown", ""})
 _DPI_AWARENESS_SET = False
+_BULK_TLS = threading.local()
+_CONTROL_TYPE_ROLE_MAP: dict[int, str] = {
+    50000: "button",
+    50002: "checkbox",
+    50003: "combobox",
+    50004: "edit",
+    50005: "hyperlink",
+    50006: "image",
+    50007: "listitem",
+    50010: "menu",
+    50011: "menuitem",
+    50012: "menubar",
+    50013: "radiobutton",
+    50015: "slider",
+    50016: "spinner",
+    50018: "tab",
+    50019: "tabitem",
+    50020: "text",
+    50021: "toolbar",
+    50024: "treeitem",
+    50025: "custom",
+    50026: "group",
+    50027: "thumb",
+    50028: "datagrid",
+    50029: "dataitem",
+    50030: "document",
+    50031: "splitbutton",
+    50032: "window",
+    50033: "pane",
+}
+
+
+def _get_bulk_com_uia() -> tuple[Any, Any, Any, Any] | None:
+    """Initialize thread-local COM ``IUIAutomation`` + bulk ``CacheRequest`` once per thread."""
+    if sys.platform != "win32":
+        return None
+    cached = getattr(_BULK_TLS, "handle", None)
+    if cached is not None:
+        return cached
+    if getattr(_BULK_TLS, "failed", False):
+        return None
+    try:
+        import comtypes  # type: ignore
+        import comtypes.client as cc  # type: ignore
+
+        try:
+            comtypes.CoInitialize()
+        except OSError:
+            pass
+        ui_mod = cc.GetModule("UIAutomationCore.dll")
+        uia = cc.CreateObject("{ff48dba4-60ef-4201-aa87-54103eef594e}", interface=ui_mod.IUIAutomation)
+        cache = uia.CreateCacheRequest()
+        for prop_id in (
+            ui_mod.UIA_NamePropertyId,
+            ui_mod.UIA_ControlTypePropertyId,
+            ui_mod.UIA_BoundingRectanglePropertyId,
+            ui_mod.UIA_IsEnabledPropertyId,
+            ui_mod.UIA_IsOffscreenPropertyId,
+            ui_mod.UIA_HasKeyboardFocusPropertyId,
+            ui_mod.UIA_AutomationIdPropertyId,
+            ui_mod.UIA_RuntimeIdPropertyId,
+            ui_mod.UIA_ClassNamePropertyId,
+            ui_mod.UIA_IsTogglePatternAvailablePropertyId,
+            ui_mod.UIA_ToggleToggleStatePropertyId,
+            ui_mod.UIA_IsValuePatternAvailablePropertyId,
+            ui_mod.UIA_ValueValuePropertyId,
+        ):
+            cache.AddProperty(prop_id)
+        onscreen_cond = uia.CreatePropertyCondition(ui_mod.UIA_IsOffscreenPropertyId, False)
+        handle = (ui_mod, uia, cache, onscreen_cond)
+        _BULK_TLS.handle = handle
+        return handle
+    except Exception:
+        _BULK_TLS.failed = True
+        return None
+
+
+def _bulk_all_elements(
+    hwnd: int,
+    context: tuple[str, str],
+    *,
+    max_elements: int = 800,
+    handle: tuple[Any, Any, Any, Any] | None = None,
+) -> list[UIElement] | None:
+    """Read foreground UIA controls at unlimited DOM depth in one bulk COM IPC call."""
+    if not hwnd:
+        return None
+    h = handle if handle is not None else _get_bulk_com_uia()
+    if h is None:
+        return None
+    ui_mod, uia, cache, onscreen_cond = h
+    try:
+        win = uia.ElementFromHandle(int(hwnd))
+        if win is None:
+            return None
+        arr = win.FindAllBuildCache(ui_mod.TreeScope_Descendants, onscreen_cond, cache)
+        total = int(getattr(arr, "Length", 0) or 0) if arr is not None else 0
+        if total <= 0:
+            return []
+        app_name, win_title = context
+        limit = max(1, min(2000, int(max_elements)))
+        out: list[UIElement] = []
+        for idx in range(total):
+            if len(out) >= limit:
+                break
+            try:
+                el = arr.GetElement(idx)
+                raw_rect = el.GetCachedPropertyValue(ui_mod.UIA_BoundingRectanglePropertyId)
+                if not raw_rect or len(raw_rect) < 4:
+                    continue
+                bx, by, bw, bh = int(round(float(raw_rect[0]))), int(round(float(raw_rect[1]))), int(round(float(raw_rect[2]))), int(round(float(raw_rect[3])))
+                if bw <= 0 or bh <= 0:
+                    continue
+                ctype = int(el.GetCachedPropertyValue(ui_mod.UIA_ControlTypePropertyId) or 0)
+                role = _CONTROL_TYPE_ROLE_MAP.get(ctype, "custom")
+                name = str(el.GetCachedPropertyValue(ui_mod.UIA_NamePropertyId) or "").strip()[:160]
+                aid = str(el.GetCachedPropertyValue(ui_mod.UIA_AutomationIdPropertyId) or "").strip()[:120]
+                rid = format_runtime_id(el.GetCachedPropertyValue(ui_mod.UIA_RuntimeIdPropertyId))
+                cls_name = str(el.GetCachedPropertyValue(ui_mod.UIA_ClassNamePropertyId) or "").strip()[:120]
+                enabled = bool(el.GetCachedPropertyValue(ui_mod.UIA_IsEnabledPropertyId))
+                focused = bool(el.GetCachedPropertyValue(ui_mod.UIA_HasKeyboardFocusPropertyId))
+                val = ""
+                try:
+                    if el.GetCachedPropertyValue(ui_mod.UIA_IsTogglePatternAvailablePropertyId):
+                        t_state = el.GetCachedPropertyValue(ui_mod.UIA_ToggleToggleStatePropertyId)
+                        if t_state == 1:
+                            val = TOGGLE_ON
+                        elif t_state == 0:
+                            val = TOGGLE_OFF
+                except Exception:
+                    pass
+                if not val:
+                    try:
+                        if el.GetCachedPropertyValue(ui_mod.UIA_IsValuePatternAvailablePropertyId):
+                            v_raw = el.GetCachedPropertyValue(ui_mod.UIA_ValueValuePropertyId)
+                            if v_raw is not None and str(v_raw).strip():
+                                val = str(v_raw).strip()[:512]
+                    except Exception:
+                        pass
+                out.append(
+                    UIElement(
+                        role=role,
+                        name=name,
+                        value=val,
+                        automation_id=aid,
+                        runtime_id=rid,
+                        control_type_id=ctype,
+                        class_name=cls_name,
+                        bbox=BBox(bx, by, bw, bh),
+                        enabled=enabled,
+                        focused=focused,
+                        app_name=app_name,
+                        window_title=win_title,
+                        source="uia_bulk",
+                    )
+                )
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return None
+
+
+def _enum_win32_children_fallback(
+    hwnd: int,
+    context: tuple[str, str],
+    *,
+    max_elements: int = 120,
+) -> list[UIElement]:
+    """Legacy Win32/MFC/Delphi ``EnumChildWindows`` fallback when UIA returns sparse controls."""
+    if sys.platform != "win32" or not hwnd:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        class_role_map = {
+            "button": "button",
+            "edit": "edit",
+            "richedit": "edit",
+            "combobox": "combobox",
+            "listbox": "listitem",
+            "syslistview32": "datagrid",
+            "systreeview32": "treeitem",
+            "systabcontrol32": "tab",
+            "toolbarwindow32": "toolbar",
+            "tbutton": "button",
+            "tbitbtn": "button",
+            "tedit": "edit",
+            "tcombobox": "combobox",
+        }
+        app_name, win_title = context
+        out: list[UIElement] = []
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(child: int, _lp: int) -> bool:
+            if len(out) >= max_elements:
+                return False
+            ch = ctypes.c_void_p(child)
+            if not user32.IsWindowVisible(ch):
+                return True
+            cls_buf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(ch, cls_buf, 128)
+            cls_low = cls_buf.value.strip().lower()
+            role = next((r for k, r in class_role_map.items() if k in cls_low), "")
+            if not role:
+                return True
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(ch, ctypes.byref(rect)):
+                return True
+            left, top, right, bottom = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+            if (right - left) <= 4 or (bottom - top) <= 4:
+                return True
+            length = int(user32.GetWindowTextLengthW(ch) or 0)
+            label = ""
+            if length > 0:
+                tbuf = ctypes.create_unicode_buffer(min(length + 1, 256))
+                user32.GetWindowTextW(ch, tbuf, min(length + 1, 256))
+                label = tbuf.value.replace("&", "").strip()
+            ctrl_id = int(user32.GetDlgCtrlID(ch) or 0)
+            aid = f"dlg:{ctrl_id}" if ctrl_id > 0 else cls_buf.value
+            out.append(
+                UIElement(
+                    role=role,
+                    name=label,
+                    automation_id=aid,
+                    runtime_id=f"hwnd:{int(child)}",
+                    class_name=cls_buf.value,
+                    bbox=BBox(left, top, right - left, bottom - top),
+                    enabled=bool(user32.IsWindowEnabled(ch)),
+                    app_name=app_name,
+                    window_title=win_title,
+                    source="win32",
+                )
+            )
+            return True
+
+        user32.EnumChildWindows(ctypes.c_void_p(int(hwnd)), enum_proc(_cb), 0)
+        return out
+    except Exception:
+        return []
 
 
 def enable_dpi_awareness() -> None:
@@ -359,14 +603,56 @@ class WindowsUIABackend:
         except Exception:
             return None
 
+    def check_point_obstruction(self, px: int, py: int) -> dict[str, Any]:
+        """Detect whether a foreign top-level window covers screen point ``(px, py)``."""
+        if sys.platform != "win32":
+            return {"obstructed": False, "covering_hwnd": 0, "covering_title": ""}
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            fg_hwnd = int(user32.GetForegroundWindow() or 0)
+            if not fg_hwnd:
+                return {"obstructed": False, "covering_hwnd": 0, "covering_title": ""}
+            pt = wintypes.POINT(int(px), int(py))
+            hit_hwnd = int(user32.WindowFromPoint(pt) or 0)
+            if not hit_hwnd:
+                return {"obstructed": False, "covering_hwnd": 0, "covering_title": ""}
+            root_hwnd = int(user32.GetAncestor(hit_hwnd, 2) or hit_hwnd)  # GA_ROOT = 2
+            fg_root = int(user32.GetAncestor(fg_hwnd, 2) or fg_hwnd)
+            if root_hwnd == fg_root or root_hwnd == fg_hwnd:
+                return {"obstructed": False, "covering_hwnd": 0, "covering_title": ""}
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(root_hwnd, buf, 256)
+            title = buf.value.strip()
+            low = title.casefold()
+            if not title or low in ("program manager", "msctfime ui"):
+                return {"obstructed": False, "covering_hwnd": root_hwnd, "covering_title": title}
+            return {"obstructed": True, "covering_hwnd": root_hwnd, "covering_title": title[:80]}
+        except Exception:
+            return {"obstructed": False, "covering_hwnd": 0, "covering_title": ""}
+
     def all_elements(self, *, max_elements: int = 800, max_depth: int = 24) -> list[UIElement]:
         context = self._window_context()
+        hwnd = 0
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+            except Exception:
+                hwnd = 0
+        if hwnd:
+            bulk = _bulk_all_elements(hwnd, context, max_elements=max_elements)
+            if bulk is not None and len(bulk) > 1:
+                return bulk
         try:
             root = self._auto.GetForegroundControl()
         except Exception:
-            return []
+            return _enum_win32_children_fallback(hwnd, context, max_elements=max_elements) if hwnd else []
         if root is None:
-            return []
+            return _enum_win32_children_fallback(hwnd, context, max_elements=max_elements) if hwnd else []
         out: list[UIElement] = []
         queue: deque[tuple[Any, int]] = deque([(root, 0)])
         while queue and len(out) < max(1, min(2000, max_elements)):
@@ -382,6 +668,10 @@ class WindowsUIABackend:
                 children = []
             for child in children:
                 queue.append((child, depth + 1))
+        if len(out) <= 1 and hwnd:
+            fb = _enum_win32_children_fallback(hwnd, context, max_elements=max_elements)
+            if fb:
+                out.extend(fb)
         return out
 
     def search_elements(
@@ -490,7 +780,7 @@ _INTERACTIVE_BLOCKER_ROLES = frozenset(
 
 
 def _is_interactive_blocker(element: UIElement, sib: UIElement) -> bool:
-    if not sib.enabled or not (0 < sib.bbox.area < element.bbox.area * 0.6):
+    if not sib.enabled or not (0 < sib.bbox.area < element.bbox.area * 0.95):
         return False
     if normalize_role(sib.role) not in _INTERACTIVE_BLOCKER_ROLES:
         return False
@@ -531,13 +821,14 @@ def safe_click_point(
         interactive_siblings = [sib for sib in siblings if _is_interactive_blocker(element, sib)]
         blockers = [sib for sib in interactive_siblings if sib.bbox.contains(tx, ty, pad=2)]
         if blockers:
-            cx, cy = bbox.center
-            candidates = [
-                (max(min_x, min(max_x, int(round(bbox.x + bbox.width * 0.25)))), cy),
-                (max(min_x, min(max_x, int(round(bbox.x + bbox.width * 0.75)))), cy),
-                (cx, max(min_y, min(max_y, int(round(bbox.y + bbox.height * 0.25))))),
-                (cx, max(min_y, min(max_y, int(round(bbox.y + bbox.height * 0.75))))),
-            ]
+            inner_w = max(0, max_x - min_x)
+            inner_h = max(0, max_y - min_y)
+            candidates: list[tuple[int, int]] = []
+            for yf in (0.50, 0.25, 0.75):
+                py = int(round(min_y + inner_h * yf))
+                for xf in (0.15, 0.30, 0.50, 0.70, 0.85, 0.05, 0.95):
+                    px = int(round(min_x + inner_w * xf))
+                    candidates.append((px, py))
             clear = [
                 pt
                 for pt in candidates
@@ -595,6 +886,8 @@ def score_anchor_candidate(
             score -= 120.0
         elif a_name == e_name:
             score += 38.0
+        elif (a_fam := compute_family_key(anchor.name)) and a_fam == compute_family_key(element.name):
+            score += 34.0
         elif a_name in e_name or e_name in a_name:
             score += 20.0
         else:

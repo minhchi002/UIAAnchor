@@ -779,6 +779,81 @@ class MacroReplayer:
         return step.x, step.y
 
     # ------------------------------------------------------------------ execution
+    def _resolve_target_point_with_guard(
+        self,
+        step: MacroStep,
+        resolved: UIElement | None,
+        *,
+        candidates: list[UIElement] | None = None,
+        backend: UIABackend | None = None,
+    ) -> tuple[tuple[int, int], dict[str, Any] | None, bool]:
+        """Return ``(point, guard_event, blocked_no_safe_point)`` protecting against child icon overlays."""
+        if resolved is None or resolved.bbox.area <= 0 or (resolved.source or "uia").casefold() != "uia":
+            return self._target_point(step, resolved, candidates=candidates, backend=backend), None, False
+
+        pool = list(candidates or [])
+        click_rel = step.anchor.click_rel if step.anchor is not None else None
+        raw_pt = safe_click_point(resolved, siblings=[], click_rel=click_rel)
+        safe_pt = safe_click_point(resolved, siblings=pool, click_rel=click_rel)
+
+        # Track whether a cross-role interactive child covers the original point
+        blocker_hit: UIElement | None = None
+        if backend is not None:
+            for _ in range(2):
+                try:
+                    hit = backend.probe_element_at_point(safe_pt[0], safe_pt[1])
+                except Exception:
+                    hit = None
+                if (
+                    hit is not None
+                    and hit.enabled
+                    and normalize_role(hit.role) in _INTERACTIVE_BLOCKER_ROLES
+                    and 0 < hit.bbox.area < resolved.bbox.area * 0.95
+                    and (
+                        (hit.runtime_id and resolved.runtime_id and hit.runtime_id != resolved.runtime_id)
+                        or hit.bbox != resolved.bbox
+                    )
+                    and not (step.anchor is not None and anchor_matches_element(step.anchor, hit))
+                ):
+                    if blocker_hit is None:
+                        blocker_hit = hit
+                    pool.append(hit)
+                    next_pt = safe_click_point(resolved, siblings=pool, click_rel=click_rel)
+                    if next_pt == safe_pt:
+                        # No safe interior point found outside the child blocker!
+                        ev = {
+                            "original": [raw_pt[0], raw_pt[1]],
+                            "safe": None,
+                            "blocker_role": hit.role,
+                            "blocker_name": hit.name[:80],
+                        }
+                        return safe_pt, ev, True
+                    safe_pt = next_pt
+                else:
+                    break
+
+        if blocker_hit is None and safe_pt != raw_pt:
+            for sib in pool:
+                if (
+                    sib.enabled
+                    and normalize_role(sib.role) in _INTERACTIVE_BLOCKER_ROLES
+                    and 0 < sib.bbox.area < resolved.bbox.area * 0.95
+                    and sib.bbox.contains(raw_pt[0], raw_pt[1], pad=2)
+                    and not (step.anchor is not None and anchor_matches_element(step.anchor, sib))
+                ):
+                    blocker_hit = sib
+                    break
+
+        if blocker_hit is not None:
+            ev = {
+                "original": [raw_pt[0], raw_pt[1]],
+                "safe": [safe_pt[0], safe_pt[1]],
+                "blocker_role": blocker_hit.role,
+                "blocker_name": blocker_hit.name[:80],
+            }
+            return safe_pt, ev, False
+        return safe_pt, None, False
+
     def _execute(
         self,
         driver: InputDriver,
@@ -792,6 +867,9 @@ class MacroReplayer:
     ) -> tuple[bool, str]:
         action = (step.action or "click").casefold()
         px, py = int(point[0]), int(point[1])
+        if action == "move":
+            driver.move_to(px, py)
+            return True, "moved"
         if action == "click":
             driver.click(px, py, button=step.button or "left")
             return True, "clicked"
@@ -894,6 +972,8 @@ class MacroReplayer:
         paste_text: bool = False,
         strict_window: bool = False,
         self_heal: bool = True,
+        idempotent_toggles: bool = False,
+        check_obstruction: bool = False,
         vlm_fallback: bool | None = None,
         vlm_config: VLMConfig | None = None,
         variables: dict[str, Any] | None = None,
@@ -936,6 +1016,8 @@ class MacroReplayer:
             "paste_text": bool(paste_text),
             "strict_window": bool(strict_window),
             "self_heal": bool(self_heal),
+            "idempotent_toggles": bool(idempotent_toggles),
+            "check_obstruction": bool(check_obstruction),
             "vlm_fallback": bool(effective_vlm),
             "max_iterations": max_iterations,
         }
@@ -1111,6 +1193,22 @@ class MacroReplayer:
             before_pressed = ""
             if resolved is not None and step.anchor is not None:
                 before_pressed = element_pressed_state(resolved)
+                if (
+                    idempotent_toggles
+                    and (step.action or "").casefold() == "click"
+                    and step.post_condition.expected_toggle_after
+                    and before_pressed == step.post_condition.expected_toggle_after
+                ):
+                    steps_done += 1
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": "already_satisfied",
+                            "toggle_state": before_pressed,
+                        }
+                    )
+                    return None
                 if step.anchor.pressed_before and before_pressed and before_pressed != step.anchor.pressed_before:
                     log.append(
                         {
@@ -1125,7 +1223,59 @@ class MacroReplayer:
                         return self._fail(macro, step, reason="pre_state_mismatch", steps_done=steps_done, log=log)
                     return self._pause(macro, step, reason="pre_state_mismatch", steps_done=steps_done, log=log, options=options)
 
-            point = self._target_point(step, resolved, candidates=candidates, backend=backend)
+            if (step.action or "").casefold() in ("click", "double_click", "right_click"):
+                point, guard_ev, blocked_child = self._resolve_target_point_with_guard(
+                    step, resolved, candidates=candidates, backend=backend
+                )
+                if guard_ev is not None:
+                    if blocked_child:
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "blocked_by_child_control",
+                                **guard_ev,
+                            }
+                        )
+                        if on_ui_change in ("pause", "relocate"):
+                            return self._pause(
+                                macro, step, reason="blocked_by_child_control", steps_done=steps_done, log=log, options=options
+                            )
+                        return self._fail(
+                            macro, step, reason="blocked_by_child_control", steps_done=steps_done, log=log
+                        )
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": "cross_role_blocker_guarded",
+                            **guard_ev,
+                        }
+                    )
+            else:
+                point = self._target_point(step, resolved, candidates=candidates, backend=backend)
+
+            if check_obstruction and (step.action or "").casefold() in ("click", "double_click", "right_click"):
+                obs_fn = getattr(backend, "check_point_obstruction", None)
+                if callable(obs_fn):
+                    try:
+                        obs = obs_fn(point[0], point[1])
+                    except Exception:
+                        obs = None
+                    if isinstance(obs, dict) and obs.get("obstructed"):
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "window_obstructed",
+                                "covering_title": str(obs.get("covering_title") or "")[:80],
+                            }
+                        )
+                        if on_ui_change in ("pause", "relocate"):
+                            return self._pause(
+                                macro, step, reason="window_obstructed", steps_done=steps_done, log=log, options=options
+                            )
+                        return self._fail(macro, step, reason="window_obstructed", steps_done=steps_done, log=log)
             drift = 0.0
             if resolved is not None and step.anchor is not None:
                 if (resolved.source or "uia").casefold() == "uia" and step.anchor.bbox.area > 0:
@@ -1344,7 +1494,13 @@ class MacroReplayer:
         with self._state_lock:
             paused = dict(self._paused) if self._paused is not None else None
         if paused is None:
-            paused = self.store.load_paused_state()
+            checked_fn = getattr(self.store, "load_paused_state_checked", None)
+            if callable(checked_fn):
+                paused, load_err = checked_fn()
+                if load_err:
+                    return ReplayResult(ok=False, status="failed", reason=load_err)
+            else:
+                paused = self.store.load_paused_state()
         if paused is None:
             return ReplayResult(ok=False, status="failed", reason="no_paused_replay")
         macro_obj = macro

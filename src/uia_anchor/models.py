@@ -73,6 +73,23 @@ def tokenize(text: str, *, min_len: int = 2) -> set[str]:
     return {tok for tok in normalize_text(text).split() if len(tok) >= min_len}
 
 
+_DYNAMIC_COUNTER_RE = re.compile(r"\(?[+-]?\d+(?:[.,]\d+)*%?\)?")
+
+
+def compute_family_key(name: str) -> str:
+    """Normalize dynamic counters (e.g. ``'Like 999'`` -> ``'like #'``) without merging opposite polarities."""
+    norm = normalize_text(name)
+    if not norm:
+        return ""
+    if not re.search(r"\d", norm):
+        return norm
+    replaced = _DYNAMIC_COUNTER_RE.sub("#", norm)
+    collapsed = re.sub(r"\s+", " ", replaced).strip()
+    if not re.search(r"[a-z]", collapsed):
+        return ""
+    return collapsed
+
+
 def _norm_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", normalize_text(text))
 
@@ -297,6 +314,8 @@ class UIAElementAnchor:
     window_bbox: BBox = field(default_factory=BBox)
     semantic_target: str = ""
     vlm_bbox: BBox = field(default_factory=BBox)
+    heal_count: int = 0
+    last_heal_source: str = ""
 
     @classmethod
     def from_element(
@@ -369,6 +388,8 @@ class UIAElementAnchor:
             "window_bbox": self.window_bbox.to_dict(),
             "semantic_target": self.semantic_target,
             "vlm_bbox": self.vlm_bbox.to_dict(),
+            "heal_count": int(self.heal_count),
+            "last_heal_source": self.last_heal_source,
         }
 
     @classmethod
@@ -405,6 +426,8 @@ class UIAElementAnchor:
             window_bbox=BBox.from_dict(raw.get("window_bbox") if isinstance(raw.get("window_bbox"), dict) else {}),
             semantic_target=str(raw.get("semantic_target") or "")[:240],
             vlm_bbox=BBox.from_dict(raw.get("vlm_bbox") if isinstance(raw.get("vlm_bbox"), dict) else {}),
+            heal_count=max(0, _int_field(raw, "heal_count", 0)),
+            last_heal_source=str(raw.get("last_heal_source") or "")[:32],
         )
 
 

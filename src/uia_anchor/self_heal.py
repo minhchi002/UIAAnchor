@@ -257,6 +257,9 @@ def attempt_self_heal(
         anchor.vlm_bbox = BBox.from_dict(resolved.bbox.to_dict())
         changed.append("vlm_bbox")
 
+    if changed:
+        anchor.heal_count = int(getattr(anchor, "heal_count", 0) or 0) + 1
+        anchor.last_heal_source = source
     outcome.healed = bool(changed)
     outcome.changed_fields = changed
     outcome.reason = "healed" if changed else "unchanged"

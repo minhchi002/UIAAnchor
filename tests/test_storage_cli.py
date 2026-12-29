@@ -110,4 +110,4 @@ def test_no_legacy_project_imports() -> None:
 
 
 def test_package_version() -> None:
-    assert __version__ == "0.7.0"
+    assert __version__ == "0.8.0"

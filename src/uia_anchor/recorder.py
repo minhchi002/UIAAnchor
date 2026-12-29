@@ -19,7 +19,7 @@ from uia_anchor.models import (
 )
 from uia_anchor.storage import MacroStore
 from uia_anchor.uia_backend import UIABackend, WindowsUIABackend, enable_dpi_awareness
-from uia_anchor.verify import compute_role_ordinal, is_sensitive_context
+from uia_anchor.verify import compute_role_ordinal, is_sensitive_context, redact_accidental_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,8 @@ class MacroRecorder:
         ocr_backend: Any = None,
         image_fallback: bool = False,
         image_backend: Any = None,
+        detect_hover_reveal: bool = True,
+        redact_secrets: bool = True,
     ) -> None:
         self.backend = backend
         self.store = store or MacroStore()
@@ -136,6 +138,10 @@ class MacroRecorder:
         self.image_fallback = bool(image_fallback)
         self.image_backend = image_backend
         self._image_checked = image_backend is not None
+        self.detect_hover_reveal = bool(detect_hover_reveal)
+        self.redact_secrets = bool(redact_secrets)
+        self._last_hover_candidate: tuple[float, int, int, UIElement | None] | None = None
+        self._last_move_hook_ts = 0.0
         self._last_step_at = 0.0
         self._typing_started_at = 0.0
         self._typing_last_at = 0.0
@@ -220,7 +226,11 @@ class MacroRecorder:
             logger.warning("pynput is unavailable; recording hooks disabled: %s", exc)
             return
 
-        self._mouse_listener = mouse.Listener(on_click=self._on_click, on_scroll=self._on_scroll)
+        self._mouse_listener = mouse.Listener(
+            on_click=self._on_click,
+            on_scroll=self._on_scroll,
+            on_move=self._on_move if self.detect_hover_reveal else None,
+        )
         self._keyboard_listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self._mouse_listener.daemon = True
         self._keyboard_listener.daemon = True
@@ -281,6 +291,38 @@ class MacroRecorder:
         except Exception as exc:
             return {"ok": False, "recorded": False, "reason": f"backend_unavailable: {exc}"}
 
+        if kind in ("move", "hover"):
+            hx = int(event.get("x") or 0)
+            hy = int(event.get("y") or 0)
+            el: UIElement | None = None
+            try:
+                el = backend.probe_element_at_point(hx, hy)
+            except Exception:
+                el = None
+            if event.get("record_step"):
+                self._flush_typing_unlocked()
+                anchor, sensitive = self._make_anchor(backend, el, hx, hy, include_ordinal=False)
+                if sensitive:
+                    self._skipped_sensitive += 1
+                    return {"ok": True, "recorded": False, "skipped_sensitive": True, "reason": "sensitive_field"}
+                self._steps.append(
+                    MacroStep(
+                        step_index=len(self._steps) + 1,
+                        action="move",
+                        x=hx,
+                        y=hy,
+                        wait_before_ms=self._next_wait_ms_unlocked(),
+                        anchor=anchor,
+                        meta={"source": "demonstration"},
+                    )
+                )
+                self._mark_step_recorded_unlocked()
+                return {"ok": True, "recorded": True, "action": "move"}
+            if self.detect_hover_reveal:
+                now_ts = float(event["ts"]) if "ts" in event else time.monotonic()
+                self._last_hover_candidate = (now_ts, hx, hy, el)
+            return {"ok": True, "recorded": False, "kind": "hover_tracked"}
+
         if kind != "click":
             self._last_click_at = 0.0
         if kind in ("click", "double_click", "right_click"):
@@ -304,7 +346,7 @@ class MacroRecorder:
                     self._steps[-1].post_condition = UIAPostCondition()
                     self._last_click_at = 0.0
                     return {"ok": True, "recorded": True, "action": "double_click", "merged": True}
-            result = self._record_pointer_step(backend, kind, x, y, button=button)
+            result = self._record_pointer_step(backend, kind, x, y, button=button, event_ts=float(event["ts"]) if "ts" in event else None)
             if result.get("recorded") and kind == "click" and event.get("source") == "hook":
                 self._last_click_at = time.monotonic()
                 self._last_click_pos = (x, y)
@@ -573,6 +615,7 @@ class MacroRecorder:
         y: int,
         *,
         button: str,
+        event_ts: float | None = None,
     ) -> dict[str, Any]:
         element: UIElement | None = None
         try:
@@ -583,6 +626,48 @@ class MacroRecorder:
         if sensitive:
             self._skipped_sensitive += 1
             return {"ok": True, "recorded": False, "skipped_sensitive": True, "reason": "sensitive_field"}
+
+        # Hover-to-reveal auto-synthesis: prepend a `move` step when clicking a newly revealed popup/menu icon.
+        if (
+            action == "click"
+            and self.detect_hover_reveal
+            and self._last_hover_candidate is not None
+            and element is not None
+        ):
+            h_ts, hx, hy, h_el = self._last_hover_candidate
+            now_ts = event_ts if event_ts is not None else time.monotonic()
+            dt = now_ts - h_ts
+            dist = ((x - hx) ** 2 + (y - hy) ** 2) ** 0.5
+            same_ctrl = bool(
+                h_el is not None
+                and (
+                    (h_el.runtime_id and element.runtime_id and h_el.runtime_id == element.runtime_id)
+                    or (h_el.name and element.name and h_el.name == element.name and h_el.bbox == element.bbox)
+                )
+            )
+            is_popup_role = (element.role or "").strip().casefold() in {
+                "menuitem",
+                "hover_icon",
+                "button",
+                "hyperlink",
+            }
+            if 0.15 <= dt <= 4.0 and dist >= 12.0 and not same_ctrl and is_popup_role:
+                h_anchor, h_sens = self._make_anchor(backend, h_el, hx, hy, include_ordinal=False)
+                if not h_sens:
+                    self._steps.append(
+                        MacroStep(
+                            step_index=len(self._steps) + 1,
+                            action="move",
+                            x=hx,
+                            y=hy,
+                            wait_before_ms=self._next_wait_ms_unlocked(),
+                            anchor=h_anchor,
+                            meta={"source": "hover_reveal_synthesized"},
+                        )
+                    )
+                    self._mark_step_recorded_unlocked()
+            self._last_hover_candidate = None
+
         self._enrich_anchor_with_ocr(anchor, x, y)
         self._enrich_anchor_with_image(anchor, x, y)
         post = UIAPostCondition()
@@ -684,11 +769,12 @@ class MacroRecorder:
         if anchor is not None and (anchor.sensitive or anchor.is_password):
             self._skipped_sensitive += 1
             return
+        clean_text = redact_accidental_secrets(text) if self.redact_secrets else text
         self._steps.append(
             MacroStep(
                 step_index=len(self._steps) + 1,
                 action="type_text",
-                text=text,
+                text=clean_text,
                 wait_before_ms=self._wait_ms_since_unlocked(started_at),
                 anchor=anchor,
                 meta={"source": "demonstration"},
@@ -698,6 +784,15 @@ class MacroRecorder:
         self._last_step_at = last_at or started_at or time.monotonic()
 
     # ------------------------------------------------------------------ pynput hooks
+    def _on_move(self, x: int, y: int) -> None:  # pragma: no cover - OS hook
+        if not self.detect_hover_reveal or not self.is_recording:
+            return
+        now = time.monotonic()
+        if (now - self._last_move_hook_ts) < 0.12:
+            return
+        self._last_move_hook_ts = now
+        self.record_demonstration_event({"type": "move", "x": int(x), "y": int(y), "ts": now, "source": "hook"})
+
     def _on_click(self, x: int, y: int, button: Any, pressed: bool) -> None:  # pragma: no cover - OS hook
         if not pressed:
             return

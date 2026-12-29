@@ -7,7 +7,7 @@ from typing import Any
 
 from uia_anchor.models import MacroStep, UserMacro
 
-_CLICK_ACTIONS = frozenset({"click", "double_click", "right_click"})
+_CLICK_ACTIONS = frozenset({"click", "double_click", "right_click", "move"})
 _EDITABLE_STEP_FIELDS = frozenset(
     {
         "action",

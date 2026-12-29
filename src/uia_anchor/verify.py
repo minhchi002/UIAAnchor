@@ -28,6 +28,30 @@ PASSWORD_FIELD_RE = re.compile(
 )
 MASKED_BULLETS_RE = re.compile(r"^[•●✱\*]{3,}$")
 
+_ACCIDENTAL_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-]{16,}"), r"\1 [REDACTED]"),
+    (re.compile(r"\bs[k]-(?:proj-)?[A-Za-z0-9_\-]{16,}\b"), "[REDACTED]"),
+    (re.compile(r"\bg[h][pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED]"),
+    (re.compile(r"\bA[I]za[0-9A-Za-z_\-]{25,}\b"), "[REDACTED]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (
+        re.compile(
+            r"(?i)\b((?:pass(?:word|phrase)|secret|token|auth[_-]?key|access[_-]?key|api[_-]?key)\s*[:=]\s*)(\S+)"
+        ),
+        r"\1[REDACTED]",
+    ),
+)
+
+
+def redact_accidental_secrets(text: str) -> str:
+    """Mask accidental credentials or tokens pasted into ordinary text inputs before saving."""
+    out = str(text or "")
+    if not out:
+        return out
+    for pattern, repl in _ACCIDENTAL_SECRET_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
+
 
 def is_sensitive_context(
     element: UIElement | None = None,

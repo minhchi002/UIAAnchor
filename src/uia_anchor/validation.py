@@ -6,7 +6,7 @@ from uia_anchor.conditions import validate_condition_spec
 from uia_anchor.models import CONTROL_FLOW_AND_DATA_ACTIONS, MacroStep, UserMacro
 
 SUPPORTED_ACTIONS = frozenset(
-    {"click", "double_click", "right_click", "scroll", "type_text", "press_key", "hotkey"}
+    {"click", "double_click", "right_click", "move", "scroll", "type_text", "press_key", "hotkey"}
     | set(CONTROL_FLOW_AND_DATA_ACTIONS)
 )
 _VALID_BUTTONS = frozenset({"left", "right", "middle"})

@@ -103,6 +103,18 @@ def _virtual_screen_bbox() -> BBox | None:
     return None
 
 
+def has_2d_structure(arr: Any, *, min_axis_std: float = 1.5) -> bool:
+    """Reject flat or pure 1D stripe templates that suffer from the aperture problem."""
+    import numpy as np  # type: ignore
+
+    data = np.asarray(arr, dtype=np.float32)
+    if data.ndim != 2 or data.shape[0] < 3 or data.shape[1] < 3:
+        return False
+    row_std = float(np.mean(np.std(data, axis=1)))
+    col_std = float(np.mean(np.std(data, axis=0)))
+    return row_std >= min_axis_std and col_std >= min_axis_std
+
+
 def match_arrays(
     image_gray: Any,
     template_gray: Any,
@@ -125,6 +137,8 @@ def match_arrays(
     h, w = image.shape
     th, tw = template.shape
     if th < 3 or tw < 3 or th > h or tw > w:
+        return None
+    if not has_2d_structure(template, min_axis_std=1.5):
         return None
     zero_mean = template - float(template.mean())
     tss = float(np.sum(zero_mean * zero_mean))
@@ -222,7 +236,11 @@ class NumpyTemplateBackend:
         if region.width < 8 or region.height < 8:
             return None
         try:
+            import numpy as np  # type: ignore
+
             image = self._grab(region).convert("L")
+            if not has_2d_structure(np.asarray(image, dtype=np.float32), min_axis_std=2.0):
+                return None
             buffer = io.BytesIO()
             image.save(buffer, format="PNG", optimize=True)
             encoded = base64.b64encode(buffer.getvalue()).decode("ascii")

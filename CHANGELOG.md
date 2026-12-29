@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 — 2026-12-29
+
+### Added
+- **COM bulk-cache UIA reader & Win32 fallback (`uia_backend.py`):** `WindowsUIABackend.all_elements()` uses a thread-local `IUIAutomation::FindAllBuildCache` single-IPC fast path for deep web/Electron DOM trees, falling back smoothly to BFS traversal and legacy Win32 `EnumChildWindows` when UIA is sparse.
+- **Top-level window obstruction check (`--check-obstruction`):** detects foreign covering windows via Win32 `WindowFromPoint` + `GetAncestor` and pauses/fails safely with `window_obstructed`.
+- **Hover-to-reveal `move` action:** supports `move` across recording, validation, replay, GUI formatting, and Python codegen, and auto-synthesizes a preceding `move` step when clicking a newly revealed popup/menu icon (`detect_hover_reveal=True`).
+- **Dynamic counter `family_key` matching (`models.py`, `uia_backend.py`):** normalizes variable numeric counters (e.g. `Like 999` ↔ `Like 2.4K`) while preserving opposite-polarity guards (`Like` vs `Dislike`/`Unlike`).
+- **Idempotent toggles (`--idempotent-toggles`):** skips clicking toggle controls that already satisfy `post_condition.expected_toggle_after` and logs `already_satisfied`.
+- **Upgraded Cross-Role Blocker Guard & 2D FFT aperture check:** expands `safe_click_point` to a 21-point interior grid, pauses/fails with `blocked_by_child_control` instead of blindly clicking a covering child button when no safe spot exists, and rejects pure 1D stripe/flat templates in `vision_backend.py` via `has_2d_structure`.
+- **Corrupt pause checkpoint quarantine (`storage.py`, `replayer.py`):** `load_paused_state_checked()` quarantines broken `.paused.json` files to `.corrupt` and reports `corrupt_paused_state`.
+- **Accidental secret redaction (`verify.py`, `recorder.py`):** masks common tokens/passwords accidentally typed into normal inputs before saving (`redact_secrets=True`), and records `heal_count` / `last_heal_source` on healed anchors.
+
 ## 0.7.0 — 2026-12-29
 
 ### Added

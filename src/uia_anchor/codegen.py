@@ -16,6 +16,8 @@ def macro_to_python_script(
     strict_window: bool = False,
     self_heal: bool = True,
     vlm_fallback: bool = False,
+    idempotent_toggles: bool = False,
+    check_obstruction: bool = False,
 ) -> str:
     """Generate a self-contained Python script that replays the macro via UIAAnchor."""
     if on_ui_change not in ("relocate", "pause", "fail"):
@@ -30,6 +32,10 @@ def macro_to_python_script(
         extra_args += "\n        self_heal=False,"
     if vlm_fallback:
         extra_args += "\n        vlm_fallback=True,"
+    if idempotent_toggles:
+        extra_args += "\n        idempotent_toggles=True,"
+    if check_obstruction:
+        extra_args += "\n        check_obstruction=True,"
     return f'''#!/usr/bin/env python3
 """Standalone UIAAnchor replay script generated from macro {macro.name!r}."""
 

@@ -16,7 +16,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no cloud AI service integration, no API keys, no telemetry, and makes no network calls. The optional local VLM fallback runs offline with local model files only.
 
-**Version:** 0.7.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.8.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ### Download for non-developers
 
@@ -103,6 +103,10 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 - **Self-healing locators (v0.7):** when UIA misses but OCR, image-template, or local VLM finds the control, UIAAnchor probes UIA at the matched point and safely updates the anchor (`anchor_self_healed`) when role compatibility, polarity, container size, and confidence checks pass; subsequent replays hit the UIA fast path directly. Toggle with `--self-heal` / `--no-self-heal`.
 - **Data-driven control flow (v0.7, schema v2):** supports nested `If` / `Else If` / `Else`, `Loop` (`count`, `while`, `until`, `for_each_row` with mandatory `max_iterations`), `break`/`continue`, safe `${var}` / `${row.col}` / `${row[0]}` template substitution (no `eval`), CSV (`utf-8-sig`) and optional `.xlsx` (`[excel]` extra) table actions, and serializable pause/resume cursor checkpoints inside loops.
 - **Headless runner & Task Scheduler (v0.7):** `uia_anchor.engine`, `uia_anchor.cli`, and `uia_anchor.headless` import zero `tkinter`. Replay supports `--headless`, `--quiet`, `--log-file`, `--json-output`, per-store run lockfiles, `export-exe` (when PyInstaller is installed), and `export-schedule` (`.cmd`, `.ps1`, and Windows Task Scheduler `.xml`).
+- **Deep UIA fast path & obstruction guard (v0.8):** thread-local COM `IUIAutomation::FindAllBuildCache` bulk reader with BFS + legacy Win32 fallback, plus optional `--check-obstruction` pause/fail when a foreign top-level window covers the click point (`window_obstructed`).
+- **Hover-to-reveal & idempotent toggles (v0.8):** `move` action support with automatic hover-reveal `move` synthesis while recording, and `--idempotent-toggles` to skip toggle clicks whose state already matches `post_condition.expected_toggle_after`.
+- **Cross-role blocker guard & 2D FFT aperture (v0.8):** 21-point safe interior click grid dodges child buttons overlapping large controls, pauses with `blocked_by_child_control` when fully covered, and rejects 1D stripe/flat image templates.
+- **Secret redaction & checkpoint quarantine (v0.8):** accidental tokens/passwords typed into normal fields are redacted before saving (`redact_secrets=True`), and corrupt `.paused.json` checkpoints are quarantined (`corrupt_paused_state`).
 - Never replays steps marked sensitive or linked to password fields.
 
 ### Tooling and GUI
@@ -213,16 +217,16 @@ next step / completed
 
 ### From a Release wheel (no Git required)
 
-Download `uia_anchor-0.7.0-py3-none-any.whl` from the GitHub Release and run:
+Download `uia_anchor-0.8.0-py3-none-any.whl` from the GitHub Release and run:
 
 ```bash
-pip install path\to\uia_anchor-0.7.0-py3-none-any.whl
+pip install path\to\uia_anchor-0.8.0-py3-none-any.whl
 ```
 
 For OCR and image-template fallbacks on Windows, also install the extras:
 
 ```bash
-pip install "uia_anchor-0.7.0-py3-none-any.whl[vision]"
+pip install "uia_anchor-0.8.0-py3-none-any.whl[vision]"
 ```
 
 ### From source
@@ -279,7 +283,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.7.0
+uia-anchor 0.8.0
 ```
 
 ---
@@ -489,6 +493,8 @@ Writes `run_<name>.cmd`, `run_<name>.ps1`, and `schedule_<name>.xml` for Windows
 | `--log-file PATH` | Append structured JSONL replay record |
 | `--json-output PATH` | Write final replay result JSON atomically |
 | `--no-lock` | Skip per-store `.run.lock` file acquisition |
+| `--idempotent-toggles` | Skip toggle clicks already matching `expected_toggle_after` (logs `already_satisfied`) |
+| `--check-obstruction` | Pause/fail with `window_obstructed` when a foreign top-level window covers the click point |
 
 Reads the persisted paused state next to the store. Exits `2` if paused again.
 
@@ -910,7 +916,7 @@ Run lint:
 ruff check src tests
 ```
 
-Current status: **113 tests passing**, `ruff check` clean.
+Current status: **120 tests passing**, `ruff check` clean.
 
 CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
 

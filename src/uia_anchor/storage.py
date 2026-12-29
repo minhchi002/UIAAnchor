@@ -165,16 +165,28 @@ class MacroStore:
             os.replace(tmp, target)
         return target
 
-    def load_paused_state(self) -> dict[str, Any] | None:
+    def load_paused_state_checked(self) -> tuple[dict[str, Any] | None, str]:
+        """Load paused replay state; quarantine corrupt JSON cleanly to ``.corrupt``."""
         target = self.paused_state_path()
         with self._lock:
             if not target.exists():
-                return None
+                return None, ""
             try:
                 raw = json.loads(target.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict) or not raw.get("macro_id"):
+                    raise ValueError("Missing macro_id in paused checkpoint")
+                return raw, ""
             except Exception:
-                return None
-            return raw if isinstance(raw, dict) else None
+                corrupt = target.with_name(f"{target.name}.corrupt")
+                try:
+                    os.replace(target, corrupt)
+                except Exception:
+                    pass
+                return None, "corrupt_paused_state"
+
+    def load_paused_state(self) -> dict[str, Any] | None:
+        state, _err = self.load_paused_state_checked()
+        return state
 
     def clear_paused_state(self) -> None:
         target = self.paused_state_path()

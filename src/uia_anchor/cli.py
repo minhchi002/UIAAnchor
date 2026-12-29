@@ -162,6 +162,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pause (or fail) if the foreground app differs from the recorded anchor app",
     )
+    rep.add_argument(
+        "--idempotent-toggles",
+        action="store_true",
+        help="Skip clicking toggle buttons that already match expected_toggle_after",
+    )
+    rep.add_argument(
+        "--check-obstruction",
+        action="store_true",
+        help="Pause (or fail) if a foreign top-level window covers the target click point",
+    )
     heal_grp = rep.add_mutually_exclusive_group()
     heal_grp.add_argument("--self-heal", action="store_true", help="Auto-heal UIA anchors after fallback match (default)")
     heal_grp.add_argument("--no-self-heal", action="store_true", help="Disable locator self-healing")
@@ -187,6 +197,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--strict-window",
         action="store_true",
         help="Pause (or fail) if the foreground app differs from the recorded anchor app",
+    )
+    res.add_argument(
+        "--idempotent-toggles",
+        action="store_true",
+        help="Skip clicking toggle buttons that already match expected_toggle_after",
+    )
+    res.add_argument(
+        "--check-obstruction",
+        action="store_true",
+        help="Pause (or fail) if a foreign top-level window covers the target click point",
     )
     res_heal = res.add_mutually_exclusive_group()
     res_heal.add_argument("--self-heal", action="store_true", help="Enable locator self-healing")
@@ -227,6 +247,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     exp_script.add_argument("--no-self-heal", action="store_true", help="Disable locator self-healing in script")
     exp_script.add_argument("--vlm", action="store_true", help="Enable offline VLM fallback in script")
+    exp_script.add_argument("--idempotent-toggles", action="store_true", help="Skip already-satisfied toggles in script")
+    exp_script.add_argument("--check-obstruction", action="store_true", help="Check top-level window obstruction in script")
     _add_headless_args(exp_script)
 
     exp_exe = sub.add_parser("export-exe", help="Bundle one macro into a standalone console EXE (requires PyInstaller)")
@@ -379,6 +401,8 @@ def main(argv: list[str] | None = None) -> int:
                 strict_window=bool(args.strict_window),
                 self_heal=not args.no_self_heal,
                 vlm_fallback=bool(args.vlm),
+                idempotent_toggles=bool(args.idempotent_toggles),
+                check_obstruction=bool(args.check_obstruction),
             )
             target = Path(args.path).expanduser()
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -402,6 +426,8 @@ def main(argv: list[str] | None = None) -> int:
                 strict_window=bool(args.strict_window),
                 self_heal=not args.no_self_heal,
                 vlm_fallback=bool(args.vlm),
+                idempotent_toggles=bool(args.idempotent_toggles),
+                check_obstruction=bool(args.check_obstruction),
             )
             _print_json(res)
             return 0 if res.get("ok") else 1
@@ -445,6 +471,10 @@ def main(argv: list[str] | None = None) -> int:
                 "paste_text": bool(args.paste_text),
                 "strict_window": bool(args.strict_window),
             }
+            if args.idempotent_toggles:
+                replay_kwargs["idempotent_toggles"] = True
+            if args.check_obstruction:
+                replay_kwargs["check_obstruction"] = True
             if not self_heal:
                 replay_kwargs["self_heal"] = False
             if vlm_cfg is not None:
@@ -489,6 +519,10 @@ def main(argv: list[str] | None = None) -> int:
                 overrides["paste_text"] = True
             if getattr(args, "strict_window", False):
                 overrides["strict_window"] = True
+            if getattr(args, "idempotent_toggles", False):
+                overrides["idempotent_toggles"] = True
+            if getattr(args, "check_obstruction", False):
+                overrides["check_obstruction"] = True
             if getattr(args, "no_self_heal", False):
                 overrides["self_heal"] = False
             elif getattr(args, "self_heal", False):
