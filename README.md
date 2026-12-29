@@ -16,7 +16,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no cloud AI service integration, no API keys, no telemetry, and makes no network calls. The optional local VLM fallback runs offline with local model files only.
 
-**Version:** 0.8.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.8.1 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ### Download for non-developers
 

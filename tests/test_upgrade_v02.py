@@ -111,7 +111,7 @@ def test_doctor_and_inspect_helpers(tmp_path) -> None:
     store.save(UserMacro.new("demo", steps=[MacroStep(step_index=1, action="click")]))
 
     report = doctor(store, backend=backend)
-    assert report["version"] == "0.8.0"
+    assert report["version"] == "0.8.1"
     assert report["store"]["macros"] == 1
     assert report["store"]["paused_replay"] is False
     assert report["live_uia"]["ok"] is True

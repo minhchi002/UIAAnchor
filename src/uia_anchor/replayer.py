@@ -23,6 +23,7 @@ from uia_anchor.models import (
     UIAElementAnchor,
     UIElement,
     UserMacro,
+    is_web_root_document,
     normalize_text,
 )
 from uia_anchor.self_heal import attempt_self_heal
@@ -885,14 +886,60 @@ class MacroReplayer:
             driver.scroll(int(step.scroll_dx), int(step.scroll_dy))
             return True, "scrolled"
         if action == "type_text":
+            def _is_focus_mismatch(focus_el: UIElement | None) -> bool:
+                if focus_el is None:
+                    return False
+                f_role = normalize_role(focus_el.role)
+                a_role = normalize_role(step.anchor.role) if step.anchor is not None else ""
+                if is_web_root_document(focus_el) and (
+                    step.anchor is None
+                    or (a_role in _EDITABLE_ROLES and a_role != "document")
+                ):
+                    return True
+                return (
+                    f_role in _NON_EDITABLE_FOCUS_ROLES
+                    and (
+                        step.anchor is None
+                        or a_role in _EDITABLE_ROLES
+                        or not anchor_matches_element(step.anchor, focus_el)
+                    )
+                )
+
+            def _poll_focus(*, attempts: int = 3) -> tuple[UIElement | None, bool]:
+                last_focus: UIElement | None = None
+                for _ in range(max(1, attempts)):
+                    time.sleep(0.06)
+                    if backend is None:
+                        return None, False
+                    try:
+                        last_focus = backend.focused_element()
+                    except Exception:
+                        last_focus = None
+                    if last_focus is not None:
+                        if is_sensitive_context(
+                            last_focus,
+                            window_title=last_focus.window_title,
+                            app_name=last_focus.app_name,
+                        ):
+                            return last_focus, True
+                        if not _is_focus_mismatch(last_focus):
+                            return last_focus, False
+                return last_focus, False
+
+            live_focus: UIElement | None = None
+            did_click_focus = False
             if focus_before_type and resolved is not None and resolved.bbox.area > 0 and not resolved.focused:
                 driver.click(px, py, button="left")
-                time.sleep(0.06)
+                did_click_focus = True
+                live_focus, is_sens = _poll_focus(attempts=3)
+                if is_sens:
+                    return False, "sensitive_focus_blocked"
             if backend is not None:
-                try:
-                    live_focus = backend.focused_element()
-                except Exception:
-                    live_focus = None
+                if not did_click_focus:
+                    try:
+                        live_focus = backend.focused_element()
+                    except Exception:
+                        live_focus = None
                 if live_focus is not None:
                     if is_sensitive_context(
                         live_focus,
@@ -900,41 +947,13 @@ class MacroReplayer:
                         app_name=live_focus.app_name,
                     ):
                         return False, "sensitive_focus_blocked"
-                    focus_role = normalize_role(live_focus.role)
-                    anchor_role = normalize_role(step.anchor.role) if step.anchor is not None else ""
-                    mismatch = (
-                        focus_role in _NON_EDITABLE_FOCUS_ROLES
-                        and (
-                            step.anchor is None
-                            or anchor_role in _EDITABLE_ROLES
-                            or not anchor_matches_element(step.anchor, live_focus)
-                        )
-                    )
+                    mismatch = _is_focus_mismatch(live_focus)
                     if mismatch and focus_before_type and resolved is not None and resolved.bbox.area > 0:
                         driver.click(px, py, button="left")
-                        time.sleep(0.06)
-                        try:
-                            live_focus = backend.focused_element()
-                        except Exception:
-                            live_focus = None
-                        if live_focus is not None:
-                            if is_sensitive_context(
-                                live_focus,
-                                window_title=live_focus.window_title,
-                                app_name=live_focus.app_name,
-                            ):
-                                return False, "sensitive_focus_blocked"
-                            focus_role = normalize_role(live_focus.role)
-                            mismatch = (
-                                focus_role in _NON_EDITABLE_FOCUS_ROLES
-                                and (
-                                    step.anchor is None
-                                    or anchor_role in _EDITABLE_ROLES
-                                    or not anchor_matches_element(step.anchor, live_focus)
-                                )
-                            )
-                        else:
-                            mismatch = False
+                        live_focus, is_sens = _poll_focus(attempts=3)
+                        if is_sens:
+                            return False, "sensitive_focus_blocked"
+                        mismatch = _is_focus_mismatch(live_focus)
                     if mismatch:
                         return False, "non_editable_focus"
             if step.clear_first:

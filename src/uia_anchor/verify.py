@@ -155,6 +155,16 @@ def expected_toggle_matches(
     return False
 
 
+_URL_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def _normalize_url_for_match(text: str) -> str:
+    raw = (text or "").strip()
+    if _URL_SCHEME_RE.match(raw):
+        raw = _URL_SCHEME_RE.sub("", raw)
+    return raw.rstrip("/")
+
+
 def expected_value_matches(
     condition: UIAPostCondition,
     current_element: UIElement | None,
@@ -170,6 +180,15 @@ def expected_value_matches(
         return False, "value_unreadable"
     if normalize_text(expected) in normalize_text(actual):
         return True, "value_verified"
+    if _URL_SCHEME_RE.match(expected):
+        norm_exp = normalize_text(_normalize_url_for_match(expected))
+        norm_act = normalize_text(_normalize_url_for_match(actual))
+        if norm_exp and norm_act and (
+            norm_exp == norm_act
+            or norm_act.startswith(f"{norm_exp}/")
+            or norm_act.startswith(f"{norm_exp}?")
+        ):
+            return True, "value_verified"
     return False, "value_mismatch"
 
 

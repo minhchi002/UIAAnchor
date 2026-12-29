@@ -21,6 +21,7 @@ from uia_anchor.models import (
     UIElement,
     compute_family_key,
     has_opposite_polarity,
+    is_web_root_document,
     normalize_text,
     tokenize,
 )
@@ -119,6 +120,7 @@ def _get_bulk_com_uia() -> tuple[Any, Any, Any, Any] | None:
             ui_mod.UIA_ToggleToggleStatePropertyId,
             ui_mod.UIA_IsValuePatternAvailablePropertyId,
             ui_mod.UIA_ValueValuePropertyId,
+            getattr(ui_mod, "UIA_IsPasswordPropertyId", 30019),
         ):
             cache.AddProperty(prop_id)
         onscreen_cond = uia.CreatePropertyCondition(ui_mod.UIA_IsOffscreenPropertyId, False)
@@ -192,6 +194,13 @@ def _bulk_all_elements(
                                 val = str(v_raw).strip()[:512]
                     except Exception:
                         pass
+                is_password = False
+                try:
+                    is_password = bool(el.GetCachedPropertyValue(getattr(ui_mod, "UIA_IsPasswordPropertyId", 30019)))
+                except Exception:
+                    is_password = False
+                if not name and not aid and not val and not is_password and role in ("pane", "group", "custom"):
+                    continue
                 out.append(
                     UIElement(
                         role=role,
@@ -204,6 +213,7 @@ def _bulk_all_elements(
                         bbox=BBox(bx, by, bw, bh),
                         enabled=enabled,
                         focused=focused,
+                        is_password=is_password,
                         app_name=app_name,
                         window_title=win_title,
                         source="uia_bulk",
@@ -405,6 +415,35 @@ def _read_value(ctrl: Any, uia: Any) -> str:
                 return str(value).strip()[:512]
     except Exception:
         pass
+    try:
+        if bool(_safe_attr(ctrl, "IsPassword", False)):
+            return ""
+        if str(_safe_attr(ctrl, "AutomationId", "") or "").strip() == "RootWebArea":
+            return ""
+    except Exception:
+        pass
+    getter = getattr(ctrl, "GetTextPattern", None)
+    if callable(getter):
+        try:
+            pattern = getter()
+            doc_range = getattr(pattern, "DocumentRange", None) if pattern is not None else None
+            if doc_range is not None and callable(getattr(doc_range, "GetText", None)):
+                raw_text = doc_range.GetText(512)
+                if raw_text is not None and str(raw_text).strip():
+                    return str(raw_text).strip()[:512]
+        except Exception:
+            pass
+    try:
+        text_pat_id = getattr(getattr(uia, "PatternId", None), "TextPattern", None)
+        if text_pat_id is not None:
+            pattern = ctrl.GetPattern(text_pat_id)
+            doc_range = getattr(pattern, "DocumentRange", None) if pattern is not None else None
+            if doc_range is not None and callable(getattr(doc_range, "GetText", None)):
+                raw_text = doc_range.GetText(512)
+                if raw_text is not None and str(raw_text).strip():
+                    return str(raw_text).strip()[:512]
+    except Exception:
+        pass
     return ""
 
 
@@ -555,7 +594,7 @@ class WindowsUIABackend:
                 visited += 1
                 el = self._element_from_control(child, context=ctx)
                 if el is not None and el.enabled and el.bbox.area > 0 and el.bbox.contains(px, py, pad=4):
-                    if normalize_role(el.role) in _EDITABLE_ROLES:
+                    if normalize_role(el.role) in _EDITABLE_ROLES and not is_web_root_document(el):
                         hits.append(el)
                     queue.append((child, depth + 1))
         if not hits:
@@ -574,7 +613,7 @@ class WindowsUIABackend:
             promoted_ctrl, promoted = self._promote_meaningful(ctrl, element)
             # Prefer the focused editable control when the point lands on its wrapper/container.
             # This avoids anchoring `chat-input-container` instead of the real focused `edit` inside it.
-            if promoted.role not in _EDITABLE_ROLES and promoted.role in _GENERIC_CONTAINER_ROLES:
+            if (promoted.role not in _EDITABLE_ROLES or is_web_root_document(promoted)) and promoted.role in _GENERIC_CONTAINER_ROLES:
                 try:
                     focused_ctrl = self._auto.GetFocusedControl()
                     focused_el = self._element_from_control(focused_ctrl) if focused_ctrl is not None else None
@@ -583,6 +622,7 @@ class WindowsUIABackend:
                 if (
                     focused_el is not None
                     and focused_el.role in _EDITABLE_ROLES
+                    and not is_web_root_document(focused_el)
                     and focused_el.bbox.area > 0
                     and focused_el.bbox.contains(int(px), int(py), pad=2)
                 ):

@@ -33,6 +33,22 @@ TOGGLE_OFF = "pressed=off"
 _EDITABLE_ROLES = frozenset(
     {"edit", "textfield", "axtextfield", "axtextarea", "combobox", "searchbox", "document"}
 )
+_WEB_URL_PREFIXES = ("http://", "https://", "file://", "data:", "chrome://", "edge://", "about:")
+
+
+def is_web_root_document(element: UIElement | None) -> bool:
+    """Return True when a UIA element is a Chromium/Electron RootWebArea page document."""
+    if element is None:
+        return False
+    role = (element.role or "").strip().casefold()
+    if role.endswith("control"):
+        role = role[:-7]
+    if role != "document":
+        return False
+    if (element.automation_id or "").strip() == "RootWebArea":
+        return True
+    val = (element.value or "").strip().casefold()
+    return bool(val and val.startswith(_WEB_URL_PREFIXES))
 _OPPOSITE_POLARITY_PAIRS: tuple[tuple[str, str], ...] = (
     ("like", "unlike"),
     ("like", "dislike"),

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.1 — 2026-12-29
+
+### Fixed
+- **COM bulk-cache password flag & empty layout filtering (`uia_backend.py`):** `_get_bulk_com_uia()` now caches `UIA_IsPasswordPropertyId` (`30019`) so `uia_bulk` elements accurately report `is_password=True` on native Win32/UIA password fields, and `_bulk_all_elements()` skips empty unnamed `pane`/`group`/`custom` layout nodes so `max_elements` slots are preserved for real controls.
+- **Chromium/Electron `RootWebArea` focus classification (`models.py`, `uia_backend.py`, `replayer.py`):** adds `is_web_root_document()` so page-level `document` nodes (`AutomationId == "RootWebArea"` or URL values) are not misclassified as focused editable inputs during point probing or `type_text` replay.
+- **Delayed focus-transfer polling & omnibox URL normalization (`replayer.py`, `verify.py`):** after a focusing click, `type_text` polls `focused_element()` up to 3 × 60 ms (breaking early once focus is valid) to handle delayed XAML/WinUI/browser focus transitions; `expected_value_matches()` normalizes `http(s)://` scheme and trailing `/` when verifying browser omnibox URLs while rejecting mismatched hosts or paths.
+- **`TextPattern` fallback for rich editors (`uia_backend.py`):** `_read_value()` falls back to `TextPattern.DocumentRange.GetText(512)` when `ValuePattern` and `LegacyIAccessiblePattern` are empty, explicitly skipping password fields and `RootWebArea` documents.
+
+### Tests
+- Added `tests/test_live_windows_real.py` covering `is_web_root_document`, omnibox URL normalization, `TextPattern` privacy guards, delayed focus polling, bulk-cache `is_password`/empty-node filtering, and a live native Win32 (`EDIT` / `EDIT(ES_PASSWORD)` / `BUTTON`) Windows UIA + `NumpyTemplateBackend` check. (Note: Tkinter `Entry(show="*")` renders as a `TkChild` pane without native `ES_PASSWORD`, so the live password check uses a native Win32 `EDIT` control.)
+
 ## 0.8.0 — 2026-12-29
 
 ### Added
