@@ -626,8 +626,19 @@ def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[b
             frames.append(img)
             durations.append(ms)
 
+        def add_ripple(base_img: Image.Image, pt: tuple[int, int], color: str, overlay_fn: Any = None) -> None:
+            px, py = int(pt[0]), int(pt[1])
+            for rad in (6, 11, 16, 21):
+                fr = base_img.copy()
+                dr = ImageDraw.Draw(fr)
+                if overlay_fn is not None:
+                    overlay_fn(dr)
+                dr.ellipse((px - rad, py - rad, px + rad, py + rad), outline=color, width=2)
+                _draw_cursor(dr, px, py)
+                add(fr, 40)
+
         try:
-            # --- Stage 1: Real read-only rehearsal ---
+            # --- Stage 1: Real read-only rehearsal (smooth glide + click ripple + hold) ---
             reh = rehearse_macro(macro, backend=backend, check_obstruction=True)
             stage_badge_var.set("STAGE 1/5  ·  REHEARSE")
             stage_badge.configure(bg=CYAN)
@@ -652,19 +663,31 @@ def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[b
                     for s in reh["steps"]
                 )
             )
-            base1 = snap()
-            d1 = ImageDraw.Draw(base1)
-            for s in reh["steps"]:
-                pt = s["planned_point"]
-                d1.ellipse((pt[0] - 8, pt[1] - 8, pt[0] + 8, pt[1] + 8), outline=CYAN, width=3)
-            _draw_callout(d1, _bbox_tuple(note_el.bbox, 2), CYAN, "step 1: ready", f["bold"], label_pos="bottom", offset_y=2)
-            _draw_callout(d1, _bbox_tuple(confirm_el.bbox, 2), CYAN, "step 2: [GRP:Confirm]", f["bold"], label_pos="bottom", align="right", offset_y=2)
-            _draw_callout(d1, _bbox_tuple(approve_el.bbox, 2), CYAN, "step 3: ready", f["bold"], label_pos="bottom", offset_y=6)
-            _draw_cursor(d1, 595, 118, clicking=True)
-            add(base1, 1700)
-            previews["stage1_rehearse"] = base1
+            raw_s1 = snap()
+            rehearse_btn_pt = (595, 118)
+            for pt in _lerp_frames((780, 180), rehearse_btn_pt, 8):
+                fr = raw_s1.copy()
+                dr = ImageDraw.Draw(fr)
+                _draw_cursor(dr, pt[0], pt[1])
+                add(fr, 40)
 
-            # --- Stage 2: Safe interior aiming dodging overlapping '×' ---
+            def _ov_s1(dr: ImageDraw.ImageDraw) -> None:
+                for s in reh["steps"]:
+                    sp = s["planned_point"]
+                    dr.ellipse((sp[0] - 8, sp[1] - 8, sp[0] + 8, sp[1] + 8), outline=CYAN, width=3)
+                _draw_callout(dr, _bbox_tuple(note_el.bbox, 2), CYAN, "step 1: ready", f["bold"], label_pos="bottom", offset_y=2)
+                _draw_callout(dr, _bbox_tuple(confirm_el.bbox, 2), CYAN, "step 2: [GRP:Confirm]", f["bold"], label_pos="bottom", align="right", offset_y=2)
+                _draw_callout(dr, _bbox_tuple(approve_el.bbox, 2), CYAN, "step 3: ready", f["bold"], label_pos="bottom", offset_y=6)
+
+            add_ripple(raw_s1, rehearse_btn_pt, CYAN, _ov_s1)
+            hold1 = raw_s1.copy()
+            d1 = ImageDraw.Draw(hold1)
+            _ov_s1(d1)
+            _draw_cursor(d1, rehearse_btn_pt[0], rehearse_btn_pt[1])
+            add(hold1, 900)
+            previews["stage1_rehearse"] = hold1
+
+            # --- Stage 2: Safe interior aiming dodging overlapping '×' + progressive typing ---
             decision = verify_and_adjust_click_point(backend, macro.steps[0], note_el, candidates=backend.all_elements())
             clear_el = {el.runtime_id: el for el in backend.all_elements()}["r:10.2"]
             stage_badge_var.set("STAGE 2/5  ·  PRE-CLICK GUARD")
@@ -686,22 +709,43 @@ def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[b
                 }
             )
             cur = snap()
-            for pt in _lerp_frames((595, 118), decision.point, 3):
+            for pt in _lerp_frames(rehearse_btn_pt, decision.raw_point, 12):
                 fr = cur.copy()
                 dr = ImageDraw.Draw(fr)
                 _draw_callout(dr, _bbox_tuple(clear_el.bbox, 2), RED, "blocker ×", f["bold"], align="right", offset_y=8)
-                dr.line((decision.raw_point[0], decision.raw_point[1], decision.point[0], decision.point[1]), fill=AMBER, width=3)
-                _draw_cursor(dr, pt[0], pt[1], clicking=False)
-                add(fr, 140)
+                _draw_cursor(dr, pt[0], pt[1])
+                add(fr, 40)
 
-            note_var.set("INV-2048 · Hanoi")
-            note_el_after = snap()
-            dr2 = ImageDraw.Draw(note_el_after)
-            _draw_callout(dr2, _bbox_tuple(clear_el.bbox, 2), RED, "avoided ×", f["bold"], align="right", offset_y=8)
-            _draw_callout(dr2, _bbox_tuple(note_el.bbox, 2), GREEN, "safe interior aim", f["bold"], label_pos="bottom", offset_y=2)
-            _draw_cursor(dr2, decision.point[0], decision.point[1], clicking=True)
-            add(note_el_after, 1300)
-            previews["stage2_blocker_guard"] = note_el_after
+            pause_hit = cur.copy()
+            dp = ImageDraw.Draw(pause_hit)
+            _draw_callout(dp, _bbox_tuple(clear_el.bbox, 2), RED, "blocker ×", f["bold"], align="right", offset_y=8)
+            dp.ellipse((decision.raw_point[0] - 9, decision.raw_point[1] - 9, decision.raw_point[0] + 9, decision.raw_point[1] + 9), outline=RED, width=3)
+            _draw_cursor(dp, decision.raw_point[0], decision.raw_point[1])
+            add(pause_hit, 160)
+
+            for pt in _lerp_frames(decision.raw_point, decision.point, 7):
+                fr = cur.copy()
+                dr = ImageDraw.Draw(fr)
+                _draw_callout(dr, _bbox_tuple(clear_el.bbox, 2), RED, "avoided ×", f["bold"], align="right", offset_y=8)
+                dr.line((decision.raw_point[0], decision.raw_point[1], pt[0], pt[1]), fill=AMBER, width=3)
+                _draw_cursor(dr, pt[0], pt[1])
+                add(fr, 40)
+
+            def _ov_s2(dr: ImageDraw.ImageDraw) -> None:
+                _draw_callout(dr, _bbox_tuple(clear_el.bbox, 2), RED, "avoided ×", f["bold"], align="right", offset_y=8)
+                _draw_callout(dr, _bbox_tuple(note_el.bbox, 2), GREEN, "safe interior aim", f["bold"], label_pos="bottom", offset_y=2)
+
+            add_ripple(cur, decision.point, GREEN, _ov_s2)
+
+            for partial in ("INV", "INV-20", "INV-2048", "INV-2048 · ", "INV-2048 · Ha", "INV-2048 · Hanoi"):
+                note_var.set(partial)
+                t_fr = snap()
+                dt = ImageDraw.Draw(t_fr)
+                _ov_s2(dt)
+                _draw_cursor(dt, decision.point[0], decision.point[1])
+                add(t_fr, 60 if partial != "INV-2048 · Hanoi" else 750)
+                if partial == "INV-2048 · Hanoi":
+                    previews["stage2_blocker_guard"] = t_fr
 
             # --- Stage 3: Container disambiguation Draft vs Confirm ---
             expl_confirm = explain_step_target(backend, macro.steps[1], check_obstruction=False)
@@ -726,58 +770,90 @@ def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[b
                 }
             )
             pre_click_3 = snap()
-            for pt in _lerp_frames(decision.point, confirm_el.bbox.center, 3):
+            for pt in _lerp_frames(decision.point, confirm_el.bbox.center, 11):
                 fr = pre_click_3.copy()
                 dr = ImageDraw.Draw(fr)
                 _draw_callout(dr, _bbox_tuple(draft_el.bbox, 2), AMBER, "Draft: rejected", f["bold"], label_pos="bottom", offset_y=2)
                 _draw_callout(dr, _bbox_tuple(confirm_el.bbox, 2), GREEN, "Confirm: MATCH", f["bold"], label_pos="bottom", align="right", offset_y=2)
                 _draw_cursor(dr, pt[0], pt[1])
-                add(fr, 140)
+                add(fr, 40)
 
             confirm_save.configure(bg="#bbf7d0", fg="#14532d")
             saved_label_var.set("Saved in Confirm group · INV-2048 · Hanoi")
-            post_click_3 = snap()
-            dr3 = ImageDraw.Draw(post_click_3)
-            _draw_callout(dr3, _bbox_tuple(draft_el.bbox, 2), AMBER, "Draft (skipped)", f["bold"], label_pos="bottom", offset_y=2)
-            _draw_callout(dr3, _bbox_tuple(confirm_el.bbox, 2), GREEN, f"+{expl_confirm['runner_up_margin']} margin", f["bold"], label_pos="bottom", align="right", offset_y=2)
-            _draw_cursor(dr3, confirm_el.bbox.center[0], confirm_el.bbox.center[1], clicking=True)
-            add(post_click_3, 1400)
-            previews["stage3_container"] = post_click_3
+            post_base_3 = snap()
 
-            # --- Stage 4: Physical window drift & real-time UIA relocation ---
+            def _ov_s3(dr: ImageDraw.ImageDraw) -> None:
+                _draw_callout(dr, _bbox_tuple(draft_el.bbox, 2), AMBER, "Draft (skipped)", f["bold"], label_pos="bottom", offset_y=2)
+                _draw_callout(dr, _bbox_tuple(confirm_el.bbox, 2), GREEN, f"+{expl_confirm['runner_up_margin']} margin", f["bold"], label_pos="bottom", align="right", offset_y=2)
+
+            add_ripple(post_base_3, confirm_el.bbox.center, GREEN, _ov_s3)
+            hold3 = post_base_3.copy()
+            d3 = ImageDraw.Draw(hold3)
+            _ov_s3(d3)
+            _draw_cursor(d3, confirm_el.bbox.center[0], confirm_el.bbox.center[1])
+            add(hold3, 850)
+            previews["stage3_container"] = hold3
+
+            # --- Stage 4: Smooth physical window drift & real-time UIA relocation ---
             old_approve_bbox = approve_el.bbox
             new_x, new_y = app_x + 54, app_y + 42
-            app_win.place(x=new_x, y=new_y, width=420, height=390)
-            root.update()
-            moved_approve = {el.runtime_id: el for el in backend.all_elements()}["r:10.7"]
-            drift_px = round(((moved_approve.bbox.center[0] - old_approve_bbox.center[0]) ** 2 + (moved_approve.bbox.center[1] - old_approve_bbox.center[1]) ** 2) ** 0.5, 1)
-
+            target_drift = round(((new_x - app_x) ** 2 + (new_y - app_y) ** 2) ** 0.5, 1)
             stage_badge_var.set("STAGE 4/5  ·  DRIFT RELOCATE")
             stage_badge.configure(bg=AMBER)
             highlight_step_row(2)
-            footer_var.set(f"Window shifted (+54, +42) -> drift={drift_px}px > 48px -> relocated via live UIA")
+            footer_var.set(f"Window shifting (+54, +42) -> drift={target_drift}px > 48px -> relocating via live UIA")
             set_log(
                 {
                     "event": "drift_detected",
                     "step": 3,
-                    "drift_px": drift_px,
+                    "drift_px": target_drift,
                     "old_point": list(old_approve_bbox.center),
-                    "new_point": list(moved_approve.bbox.center),
+                    "new_point": [old_approve_bbox.center[0] + 54, old_approve_bbox.center[1] + 42],
                     "policy": "relocate",
                     "adapt": True,
                 }
             )
-            moved_snap = snap()
-            dr4 = ImageDraw.Draw(moved_snap)
-            dr4.rounded_rectangle(_bbox_tuple(old_approve_bbox, 1), radius=6, outline=TEXT_MUTED, width=2)
-            dr4.line(
+            slide_steps = 8
+            for i in range(1, slide_steps + 1):
+                t = i / float(slide_steps)
+                e = t * t * (3.0 - 2.0 * t)
+                cx = int(round(app_x + (new_x - app_x) * e))
+                cy = int(round(app_y + (new_y - app_y) * e))
+                app_win.place(x=cx, y=cy, width=420, height=390)
+                s_fr = snap()
+                ds = ImageDraw.Draw(s_fr)
+                ds.rounded_rectangle(_bbox_tuple(old_approve_bbox, 1), radius=6, outline=TEXT_MUTED, width=2)
+                _draw_cursor(ds, confirm_el.bbox.center[0], confirm_el.bbox.center[1])
+                add(s_fr, 40)
+
+            moved_approve = {el.runtime_id: el for el in backend.all_elements()}["r:10.7"]
+            drift_px = round(((moved_approve.bbox.center[0] - old_approve_bbox.center[0]) ** 2 + (moved_approve.bbox.center[1] - old_approve_bbox.center[1]) ** 2) ** 0.5, 1)
+            moved_base = snap()
+            for pt in _lerp_frames(confirm_el.bbox.center, moved_approve.bbox.center, 11):
+                fr = moved_base.copy()
+                dr = ImageDraw.Draw(fr)
+                dr.rounded_rectangle(_bbox_tuple(old_approve_bbox, 1), radius=6, outline=TEXT_MUTED, width=2)
+                dr.line(
+                    (old_approve_bbox.center[0], old_approve_bbox.center[1], moved_approve.bbox.center[0], moved_approve.bbox.center[1]),
+                    fill=AMBER,
+                    width=3,
+                )
+                _draw_callout(dr, _bbox_tuple(moved_approve.bbox, 2), AMBER, f"relocated ({drift_px}px)", f["bold"], label_pos="bottom", align="right", offset_y=28)
+                _draw_cursor(dr, pt[0], pt[1])
+                add(fr, 40)
+
+            hold4 = moved_base.copy()
+            d4 = ImageDraw.Draw(hold4)
+            d4.rounded_rectangle(_bbox_tuple(old_approve_bbox, 1), radius=6, outline=TEXT_MUTED, width=2)
+            d4.line(
                 (old_approve_bbox.center[0], old_approve_bbox.center[1], moved_approve.bbox.center[0], moved_approve.bbox.center[1]),
                 fill=AMBER,
                 width=3,
             )
-            _draw_callout(dr4, _bbox_tuple(moved_approve.bbox, 2), AMBER, f"relocated ({drift_px}px)", f["bold"], label_pos="bottom")
-            _draw_cursor(dr4, moved_approve.bbox.center[0], moved_approve.bbox.center[1])
-            add(moved_snap, 1450)
+            _draw_callout(d4, _bbox_tuple(moved_approve.bbox, 2), AMBER, f"relocated ({drift_px}px)", f["bold"], label_pos="bottom", align="right", offset_y=28)
+            _draw_cursor(d4, moved_approve.bbox.center[0], moved_approve.bbox.center[1])
+            add(hold4, 650)
+            previews["stage4_drift"] = hold4
 
             # --- Stage 5: Post-condition verified & revision v2 saved ---
             state["approved"] = True
@@ -808,12 +884,18 @@ def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[b
                     },
                 }
             )
-            final_snap = snap()
-            dr5 = ImageDraw.Draw(final_snap)
-            _draw_callout(dr5, _bbox_tuple(moved_approve.bbox, 2), GREEN, "VERIFIED: pressed=on", f["bold"], label_pos="bottom", align="right", offset_y=28)
-            _draw_cursor(dr5, moved_approve.bbox.center[0], moved_approve.bbox.center[1], clicking=True)
-            add(final_snap, 2200)
-            previews["stage5_verified"] = final_snap
+            final_base = snap()
+
+            def _ov_s5(dr: ImageDraw.ImageDraw) -> None:
+                _draw_callout(dr, _bbox_tuple(moved_approve.bbox, 2), GREEN, "VERIFIED: pressed=on", f["bold"], label_pos="bottom", align="right", offset_y=28)
+
+            add_ripple(final_base, moved_approve.bbox.center, GREEN, _ov_s5)
+            hold5 = final_base.copy()
+            d5 = ImageDraw.Draw(hold5)
+            _ov_s5(d5)
+            _draw_cursor(d5, moved_approve.bbox.center[0], moved_approve.bbox.center[1])
+            add(hold5, 1300)
+            previews["stage5_verified"] = hold5
 
         except RuntimeError:
             root.destroy()
@@ -826,8 +908,15 @@ def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[b
         for name, img in previews.items():
             img.save(preview_dir / f"{name}.png")
 
+    # Build one shared 256-color master palette from key stages so browsers composite crisp delta frames.
+    key_imgs = list(previews.values())
+    mosaic = Image.new("RGB", (STAGE_W, STAGE_H * len(key_imgs)))
+    for idx, kimg in enumerate(key_imgs):
+        mosaic.paste(kimg, (0, idx * STAGE_H))
+    master_pal = mosaic.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+
     out_gif.parent.mkdir(parents=True, exist_ok=True)
-    quantized = [fr.quantize(colors=128, method=Image.Quantize.MEDIANCUT) for fr in frames]
+    quantized = [fr.quantize(palette=master_pal, dither=Image.Dither.NONE) for fr in frames]
     quantized[0].save(
         out_gif,
         save_all=True,
@@ -835,7 +924,7 @@ def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[b
         duration=durations,
         loop=0,
         optimize=True,
-        disposal=2,
+        disposal=1,
     )
     return True, out_gif.stat().st_size
 
