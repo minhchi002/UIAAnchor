@@ -659,16 +659,20 @@ Default location: `~/.uia_anchor/macros.json` (override with `--store` or `UIA_A
             "ocr_bbox": {"x": 380, "y": 298, "width": 80, "height": 22},
             "image_template": "iVBORw0KGgoAAAANSUhEUg...",
             "image_bbox": {"x": 388, "y": 290, "width": 64, "height": 40},
-            "image_offset": [32, 20]
+            "image_offset": [32, 20],
+            "click_rel": [0.5, 0.5],
+            "window_bbox": {"x": 100, "y": 80, "width": 900, "height": 640}
           },
           "post_condition": {
             "expected_toggle_after": "",
             "expected_focus_automation_id": "",
             "expected_focus_name": "",
             "expected_window_title": "",
+            "expected_value": "",
             "note": ""
           },
           "sensitive": false,
+          "clear_first": false,
           "meta": {"source": "demonstration"}
         }
       ],
@@ -734,9 +738,9 @@ Non-toggle control values are intentionally masked in the diagnostic summary.
 - **Anchor resolution:** candidates are scored by exact `runtime_id` → `automation_id` → `name` tokens → role → class/control type → proximity to the recorded bbox/app/window.
 - **OCR fallback:** when UIA resolution fails (or an anchor has no UIA identity) and `anchor.ocr_text` exists, the replayer searches the screen with offline Windows OCR and uses the matched text bounding box. The event `ocr_fallback_used` is logged; drift is measured against `anchor.ocr_bbox` when present.
 - **Image-template fallback:** if UIA and OCR still fail and `anchor.image_template` exists, the replayer runs local numpy FFT normalized cross-correlation on a screenshot region around the recorded location (default search radius 600 px) with minimum score 0.82. The matched template top-left plus `anchor.image_offset` determines the click point; event `image_fallback_used` records the point and score. Drift is measured against the recorded image click reference point.
-- **Drift:** Euclidean distance between the recorded anchor reference point and the resolved control center. Default threshold is 48 px.
+- **Drift:** Euclidean distance between the recorded anchor reference point and the resolved target (for UIA anchors, uses the minimum of resolved point drift and bbox-center drift so wide-control `click_rel` offsets and overlap-avoiding nudges on unmoved controls do not trigger false drift). Default threshold is 48 px.
 - **Pre-state:** if the recorded anchor had `pressed_before` (`pressed=on` or `pressed=off`) and the live target exposes a toggle state, a mismatch pauses (or fails under `fail`).
-- **Post-condition:** after an action, verifies `expected_toggle_after` strictly; unreadable toggle state is a failure, not a pass. Focus checks fail with `focus_unavailable` if no focused element can be read.
+- **Post-condition:** after an action, verifies `expected_toggle_after` strictly (unreadable toggle state is a failure), `expected_value` (without logging field contents), focus expectations (`focus_unavailable` if unreadable), and `expected_window_title` (`window_title_mismatch` / `window_title_unavailable`).
 - **Post-condition failure after action:** pause state records `after_action: true` and `resume_from_step = current + 1`, so resuming never repeats the already-executed click. Re-run with `--start-step N` to retry that step deliberately.
 - **Manual pause/stop:** `request_pause()`, `resume_manual()`, and `request_stop()` are available on `MacroReplayer`.
 
@@ -746,7 +750,7 @@ Non-toggle control values are intentionally masked in the diagnostic summary.
 
 `ok`, `status` (`completed`/`paused`/`failed`), `macro_id`, `macro_name`, `steps_done`, `total_steps`, `paused_on_step`, `reason`, `dry_run`, `log`.
 
-Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `anchor_missing`, `target_disabled`, `pre_state_mismatch`, `post_condition_failed`, `anchor_adapted`, `ocr_fallback_used`, `image_fallback_used`, `paused`, `failed`.
+Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `target_settled`, `anchor_missing`, `target_disabled`, `pre_state_mismatch`, `non_editable_focus`, `window_context_mismatch`, `post_condition_failed`, `anchor_adapted`, `ocr_fallback_used`, `image_fallback_used`, `paused`, `failed`.
 
 ---
 
@@ -824,6 +828,7 @@ uia-anchor/
     ├── test_ocr_and_gui.py
     ├── test_recorder.py
     ├── test_replayer.py
+    ├── test_smart_targeting_and_typing.py
     ├── test_storage_cli.py
     ├── test_upgrade_v02.py
     └── test_vision_fallback.py
@@ -851,7 +856,7 @@ Run lint:
 ruff check src tests
 ```
 
-Current status: **76 tests passing**, `ruff check` clean.
+Current status: **95 tests passing**, `ruff check` clean.
 
 CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
 
@@ -881,6 +886,14 @@ Environment variables:
   - The target moved further than `--drift-px`. Use `--on-ui-change relocate` to follow it automatically, or fix the layout and `resume`.
 - **Replay fails with `toggle_mismatch`:**
   - The control did not reach the recorded expected state. Check whether the click actually applied, whether the control exposes a toggle pattern, and whether an animation needed a longer wait (`post_verify_timeout_ms` in API).
+- **Replay pauses with `non_editable_focus`:**
+  - Focus remained on a non-editable control (e.g. a toolbar button) after attempting to focus the input anchor. Click inside the target input field and `resume`, or disable `focus_before_type` only if intentional.
+- **Replay fails with `sensitive_focus_blocked`:**
+  - A password field or sensitive window gained focus before typing; typing is blocked by design.
+- **Replay pauses or fails with `window_context_mismatch`:**
+  - With `--strict-window`, the foreground application changed away from the recorded anchor's `app_name`. Restore the target window and `resume`, or omit `--strict-window`.
+- **Replay fails with `window_title_mismatch` or `window_title_unavailable`:**
+  - The post-condition's `expected_window_title` did not match the live foreground/control window title (or no title was exposed).
 - **Replay fails with `sensitive_step_not_replayable`:**
   - An imported macro contains a step marked sensitive/password; it will not be executed by design.
 - **`resume` says `no_paused_replay`:**

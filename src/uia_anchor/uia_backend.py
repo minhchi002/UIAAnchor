@@ -473,6 +473,33 @@ def anchor_matches_element(anchor: UIAElementAnchor, element: UIElement) -> bool
     return False
 
 
+_INTERACTIVE_BLOCKER_ROLES = frozenset(
+    {
+        "button",
+        "splitbutton",
+        "hyperlink",
+        "checkbox",
+        "radiobutton",
+        "menuitem",
+        "tabitem",
+        "combobox",
+        "edit",
+        "searchbox",
+    }
+)
+
+
+def _is_interactive_blocker(element: UIElement, sib: UIElement) -> bool:
+    if not sib.enabled or not (0 < sib.bbox.area < element.bbox.area * 0.6):
+        return False
+    if normalize_role(sib.role) not in _INTERACTIVE_BLOCKER_ROLES:
+        return False
+    return bool(
+        (sib.runtime_id and element.runtime_id and sib.runtime_id != element.runtime_id)
+        or sib.bbox != element.bbox
+    )
+
+
 def safe_click_point(
     element: UIElement,
     *,
@@ -501,17 +528,8 @@ def safe_click_point(
             ty = max(min_y, min(max_y, int(round(bbox.y + ry * bbox.height))))
 
     if siblings:
-        blockers = [
-            sib
-            for sib in siblings
-            if sib.enabled
-            and 0 < sib.bbox.area < bbox.area * 0.6
-            and (
-                (sib.runtime_id and element.runtime_id and sib.runtime_id != element.runtime_id)
-                or sib.bbox != bbox
-            )
-            and sib.bbox.contains(tx, ty, pad=2)
-        ]
+        interactive_siblings = [sib for sib in siblings if _is_interactive_blocker(element, sib)]
+        blockers = [sib for sib in interactive_siblings if sib.bbox.contains(tx, ty, pad=2)]
         if blockers:
             cx, cy = bbox.center
             candidates = [
@@ -523,7 +541,7 @@ def safe_click_point(
             clear = [
                 pt
                 for pt in candidates
-                if not any(sib.bbox.contains(pt[0], pt[1], pad=2) for sib in siblings if sib.enabled and 0 < sib.bbox.area < bbox.area * 0.6 and ((sib.runtime_id and element.runtime_id and sib.runtime_id != element.runtime_id) or sib.bbox != bbox))
+                if not any(sib.bbox.contains(pt[0], pt[1], pad=2) for sib in interactive_siblings)
             ]
             if clear:
                 tx, ty = min(clear, key=lambda pt: (pt[0] - tx) ** 2 + (pt[1] - ty) ** 2)

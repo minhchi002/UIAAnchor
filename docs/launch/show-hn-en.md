@@ -21,4 +21,4 @@ Try it without installing Python: download `UIAAnchor.exe` from https://github.c
 
 Repo and full English README with an illustrative demo GIF: https://github.com/minhchi002/UIAAnchor
 
-The repo has 76 tests, Windows CI on Python 3.10 and 3.12, and three sample macro templates. I would love feedback on where replay reliability breaks in real apps and what you would prioritize next.
+The repo has 95 tests, Windows CI on Python 3.10 and 3.12, and three sample macro templates. I would love feedback on where replay reliability breaks in real apps and what you would prioritize next.

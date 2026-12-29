@@ -16,6 +16,12 @@
 - Launch kit in `docs/launch/`: Reddit/Show HN/Dev.to posts (English) and Facebook/Viblo posts (Vietnamese).
 - `docs/PUBLISHING.md` covering GitHub Release assets, PyPI token/trusted-publishing instructions, and WinGet submission steps.
 
+### Fixed / Improved
+- Avoid false-positive `layout_drift` pauses on unmoved wide controls with `click_rel` offsets or overlap-nudged container targets by comparing both resolved point drift and bbox-center drift.
+- Actually verify `UIAPostCondition.expected_window_title` in `verify_post_condition` (returning `window_title_mismatch` or `window_title_unavailable` instead of passing silently).
+- Skip `scroll` events inside sensitive windows/controls in `MacroRecorder._record_scroll_step` (matching clicks and keystrokes) so sensitive window metadata is not written to macro JSON.
+- Refresh live sibling `candidates` when `wait_for_element` finds a late-appearing target and reuse settled candidates without extra backend probes; click the safe interior `point` (instead of raw center) when focusing an input before typing.
+
 ## 0.6.0 — 2026-12-28
 
 ### Added

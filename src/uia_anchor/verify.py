@@ -193,25 +193,55 @@ def verify_post_condition(
             val_ok, val_note = expected_value_matches(condition, value_target)
             if not val_ok:
                 last_note = val_note
-            elif condition.expected_focus_automation_id or condition.expected_focus_name:
-                focused = None
-                try:
-                    focused = backend.focused_element()
-                except Exception:
-                    focused = None
-                if focused is None:
-                    last_note = "focus_unavailable"
-                else:
-                    focus_ok = True
-                    if condition.expected_focus_automation_id:
-                        focus_ok = focused.automation_id == condition.expected_focus_automation_id
-                    if focus_ok and condition.expected_focus_name:
-                        focus_ok = normalize_text(focused.name) == normalize_text(condition.expected_focus_name)
-                    if focus_ok:
-                        return True, "post_condition_verified"
-                    last_note = f"focus_mismatch actual={describe_element_state(focused)}"
             else:
-                return True, "post_condition_verified"
+                focus_ok_flag = True
+                if condition.expected_focus_automation_id or condition.expected_focus_name:
+                    focused = None
+                    try:
+                        focused = backend.focused_element()
+                    except Exception:
+                        focused = None
+                    if focused is None:
+                        last_note = "focus_unavailable"
+                        focus_ok_flag = False
+                    else:
+                        focus_ok = True
+                        if condition.expected_focus_automation_id:
+                            focus_ok = focused.automation_id == condition.expected_focus_automation_id
+                        if focus_ok and condition.expected_focus_name:
+                            focus_ok = normalize_text(focused.name) == normalize_text(condition.expected_focus_name)
+                        if not focus_ok:
+                            last_note = f"focus_mismatch actual={describe_element_state(focused)}"
+                            focus_ok_flag = False
+                if focus_ok_flag:
+                    expected_title = (condition.expected_window_title or "").strip()
+                    if expected_title:
+                        live_title = ""
+                        ctx_getter = getattr(backend, "foreground_window_context", None)
+                        if callable(ctx_getter):
+                            try:
+                                ctx = ctx_getter()
+                                if isinstance(ctx, (tuple, list)) and len(ctx) >= 2:
+                                    live_title = str(ctx[1] or "").strip()
+                            except Exception:
+                                live_title = ""
+                        if not live_title and current is not None:
+                            live_title = str(current.window_title or "").strip()
+                        if not live_title:
+                            try:
+                                focused_win = backend.focused_element()
+                            except Exception:
+                                focused_win = None
+                            if focused_win is not None:
+                                live_title = str(focused_win.window_title or "").strip()
+                        if not live_title:
+                            last_note = "window_title_unavailable"
+                        elif normalize_text(expected_title) not in normalize_text(live_title):
+                            last_note = f"window_title_mismatch actual={live_title[:80]!r}"
+                        else:
+                            return True, "post_condition_verified"
+                    else:
+                        return True, "post_condition_verified"
         else:
             last_note = (
                 f"toggle_mismatch expected={condition.expected_toggle_after} "

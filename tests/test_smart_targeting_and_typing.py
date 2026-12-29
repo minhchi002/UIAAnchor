@@ -485,3 +485,243 @@ def test_validation_gui_logic_codegen_and_cli_flags(tmp_path, capsys, monkeypatc
     anchor_loaded = UIAElementAnchor.from_dict({"name": "X", "click_rel": ["bad", 0.5], "window_bbox": {"x": 10, "y": 20, "width": 300, "height": 200}})
     assert anchor_loaded.click_rel == []
     assert anchor_loaded.window_bbox == BBox(10, 20, 300, 200)
+
+
+def test_unmoved_wide_click_rel_and_overlap_nudge_do_not_trigger_false_drift(tmp_path) -> None:
+    wide = make_element(
+        role="edit",
+        name="SearchBar",
+        automation_id="searchBar",
+        runtime_id="r:21.1",
+        x=100,
+        y=100,
+        width=400,
+        height=80,
+    )
+    anchor_wide = UIAElementAnchor.from_element(wide, click_rel=[0.9, 0.5])
+    step_wide = MacroStep(step_index=1, action="click", x=460, y=140, anchor=anchor_wide, post_delay_ms=0)
+    driver1 = FakeDriver()
+    replayer1 = MacroReplayer(backend=FakeBackend([wide]), driver=driver1, store=MacroStore(tmp_path / "w.json"))
+    res1 = replayer1.replay(
+        UserMacro.new("wide-no-drift", steps=[step_wide]),
+        on_ui_change="pause",
+        drift_pause_threshold_px=10.0,
+        step_timeout_ms=10,
+    )
+    assert res1.ok is True
+    assert driver1.events == [{"type": "click", "x": 460, "y": 140, "button": "left"}]
+    step_ok1 = [entry for entry in res1.log if entry["event"] == "step_ok"][0]
+    assert step_ok1["drift_px"] == 0.0
+    assert not any(entry["event"] == "drift_detected" for entry in res1.log)
+
+    container = make_element(
+        role="listitem",
+        name="RowItem",
+        automation_id="rowItem",
+        runtime_id="r:22.1",
+        x=100,
+        y=100,
+        width=320,
+        height=50,
+    )
+    badge = make_element(
+        role="button",
+        name="RowItem badge",
+        automation_id="rowItemBadge",
+        runtime_id="r:22.2",
+        x=240,
+        y=110,
+        width=40,
+        height=30,
+    )
+    anchor_row = UIAElementAnchor.from_element(container)
+    step_row = MacroStep(step_index=1, action="click", x=260, y=125, anchor=anchor_row, post_delay_ms=0)
+    driver2 = FakeDriver()
+    replayer2 = MacroReplayer(
+        backend=FakeBackend([container, badge]),
+        driver=driver2,
+        store=MacroStore(tmp_path / "r.json"),
+    )
+    res2 = replayer2.replay(
+        UserMacro.new("badge-no-drift", steps=[step_row]),
+        on_ui_change="pause",
+        drift_pause_threshold_px=10.0,
+        step_timeout_ms=10,
+    )
+    assert res2.ok is True
+    assert not badge.bbox.contains(driver2.events[0]["x"], driver2.events[0]["y"], pad=2)
+    step_ok2 = [entry for entry in res2.log if entry["event"] == "step_ok"][0]
+    assert step_ok2["drift_px"] == 0.0
+    assert not any(entry["event"] == "drift_detected" for entry in res2.log)
+
+
+def test_post_condition_expected_window_title_is_enforced(tmp_path) -> None:
+    btn = make_element(
+        role="button",
+        name="Open Settings",
+        automation_id="btnSettings",
+        runtime_id="r:31.1",
+        x=20,
+        y=20,
+        width=120,
+        height=36,
+        window_title="Home",
+    )
+    step = MacroStep(
+        step_index=1,
+        action="click",
+        x=80,
+        y=38,
+        anchor=UIAElementAnchor.from_element(btn),
+        post_condition=UIAPostCondition(expected_window_title="Settings"),
+        post_delay_ms=0,
+    )
+    macro = UserMacro.new("win-title-check", steps=[step])
+
+    backend_mismatch = FakeBackend([btn], window_context=("DemoApp", "Home"))
+    rep_mismatch = MacroReplayer(backend=backend_mismatch, driver=FakeDriver(), store=MacroStore(tmp_path / "m1.json"))
+    res_mismatch = rep_mismatch.replay(macro, on_ui_change="fail", step_timeout_ms=10, post_verify_timeout_ms=0)
+    assert res_mismatch.ok is False
+    assert res_mismatch.reason.startswith("window_title_mismatch")
+
+    btn_no_title = make_element(
+        role="button",
+        name="Open Settings",
+        automation_id="btnSettings",
+        runtime_id="r:31.1",
+        x=20,
+        y=20,
+        width=120,
+        height=36,
+        window_title="",
+    )
+    rep_unavail = MacroReplayer(
+        backend=FakeBackend([btn_no_title], window_context=("DemoApp", "")),
+        driver=FakeDriver(),
+        store=MacroStore(tmp_path / "m2.json"),
+    )
+    res_unavail = rep_unavail.replay(macro, on_ui_change="fail", step_timeout_ms=10, post_verify_timeout_ms=0)
+    assert res_unavail.ok is False
+    assert res_unavail.reason == "window_title_unavailable"
+
+    backend_ok = FakeBackend([btn], window_context=("DemoApp", "App Settings"))
+    rep_ok = MacroReplayer(backend=backend_ok, driver=FakeDriver(), store=MacroStore(tmp_path / "m3.json"))
+    res_ok = rep_ok.replay(macro, on_ui_change="fail", step_timeout_ms=10, post_verify_timeout_ms=0)
+    assert res_ok.ok is True
+
+
+def test_recorder_skips_scroll_in_sensitive_window(tmp_path) -> None:
+    el = make_element(
+        role="listitem",
+        name="Vault Item",
+        automation_id="item1",
+        runtime_id="r:41.1",
+        x=10,
+        y=10,
+        width=200,
+        height=40,
+        window_title="1Password - Vault",
+    )
+    backend = FakeBackend([el], window_context=("1Password.exe", "1Password - Vault"))
+    store = MacroStore(tmp_path / "sec.json")
+    recorder = MacroRecorder(backend=backend, store=store, capture_hooks=False)
+    recorder.start("vault-scroll", start_hooks=False)
+    res = recorder.record_demonstration_event({"type": "scroll", "x": 50, "y": 25, "dx": 0, "dy": -3})
+    assert res["recorded"] is False
+    assert res["skipped_sensitive"] is True
+    summary = recorder.stop(save=True)
+    assert summary["steps"] == 0
+    assert summary["skipped_sensitive"] == 1
+    assert summary["saved"] is False
+
+
+def test_type_text_focus_click_uses_safe_interior_point(tmp_path) -> None:
+    edit = make_element(
+        role="edit",
+        name="Search field",
+        automation_id="searchField",
+        runtime_id="r:51.1",
+        x=100,
+        y=100,
+        width=320,
+        height=50,
+        focused=False,
+    )
+    clear_btn = make_element(
+        role="button",
+        name="Search field clear",
+        automation_id="searchFieldClear",
+        runtime_id="r:51.2",
+        x=240,
+        y=110,
+        width=40,
+        height=30,
+    )
+    step = MacroStep(
+        step_index=1,
+        action="type_text",
+        text="hello",
+        anchor=UIAElementAnchor.from_element(edit),
+        post_delay_ms=0,
+    )
+    driver = FakeDriver()
+    replayer = MacroReplayer(
+        backend=FakeBackend([edit, clear_btn], focused=None),
+        driver=driver,
+        store=MacroStore(tmp_path / "f.json"),
+    )
+    res = replayer.replay(UserMacro.new("safe-focus", steps=[step]), step_timeout_ms=10, focus_before_type=True)
+    assert res.ok is True
+    click_ev = driver.events[0]
+    assert click_ev["type"] == "click"
+    assert not clear_btn.bbox.contains(click_ev["x"], click_ev["y"], pad=2)
+    assert driver.events[1] == {"type": "type_text", "text": "hello"}
+
+
+def test_resolve_target_refreshes_candidates_after_wait_for_element(tmp_path) -> None:
+    container = make_element(
+        role="listitem",
+        name="Late Row",
+        automation_id="lateRow",
+        runtime_id="r:61.1",
+        x=100,
+        y=100,
+        width=320,
+        height=50,
+    )
+    badge = make_element(
+        role="button",
+        name="Late Row badge",
+        automation_id="lateRowBadge",
+        runtime_id="r:61.2",
+        x=240,
+        y=110,
+        width=40,
+        height=30,
+    )
+    step = MacroStep(
+        step_index=1,
+        action="click",
+        x=260,
+        y=125,
+        anchor=UIAElementAnchor.from_element(container),
+        post_delay_ms=0,
+    )
+
+    class LateBackend(FakeBackend):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.calls = 0
+
+        def search_elements(self, query: str, *, role: str = "", max_results: int = 18, elements=None):
+            self.calls += 1
+            if self.calls == 1:
+                return []
+            return [container, badge]
+
+    driver = FakeDriver()
+    replayer = MacroReplayer(backend=LateBackend(), driver=driver, store=MacroStore(tmp_path / "late.json"))
+    res = replayer.replay(UserMacro.new("late-avoid", steps=[step]), step_timeout_ms=200)
+    assert res.ok is True
+    assert not badge.bbox.contains(driver.events[0]["x"], driver.events[0]["y"], pad=2)
+

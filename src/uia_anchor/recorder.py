@@ -616,6 +616,9 @@ class MacroRecorder:
         except Exception:
             element = None
         anchor, sensitive = self._make_anchor(backend, element, x, y, include_ordinal=False)
+        if sensitive:
+            self._skipped_sensitive += 1
+            return {"ok": True, "recorded": False, "skipped_sensitive": True, "reason": "sensitive_field"}
         self._steps.append(
             MacroStep(
                 step_index=len(self._steps) + 1,

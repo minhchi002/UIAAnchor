@@ -21,6 +21,7 @@ from uia_anchor.models import (
 )
 from uia_anchor.storage import MacroStore
 from uia_anchor.uia_backend import (
+    _INTERACTIVE_BLOCKER_ROLES,
     UIABackend,
     WindowsUIABackend,
     anchor_matches_element,
@@ -464,6 +465,19 @@ class MacroReplayer:
                 expected_point=expected_pt,
             )
             if found is not None:
+                if not candidates:
+                    try:
+                        _, _, refreshed_candidates = resolve_anchor_live(
+                            backend,
+                            anchor,
+                            click_x=step.x,
+                            click_y=step.y,
+                            min_score=min_score,
+                            expected_point=expected_pt,
+                        )
+                        candidates = refreshed_candidates
+                    except Exception:
+                        pass
                 return found, score, candidates
         prefer_fallback = expected_pt if expected_pt is not None else self._anchor_reference_point(anchor, step)
         ocr_match = self._resolve_with_ocr(anchor, step, prefer_point=prefer_fallback)
@@ -481,9 +495,11 @@ class MacroReplayer:
         resolved: UIElement | None,
         *,
         min_score: float,
+        candidates: list[UIElement] | None = None,
         settle_timeout_ms: int = 180,
-    ) -> tuple[UIElement | None, bool]:
+    ) -> tuple[UIElement | None, bool, list[UIElement]]:
         """Re-probe immediately; only wait briefly if the target's bbox is actively shifting."""
+        initial_candidates = list(candidates or [])
         anchor = step.anchor
         if (
             resolved is None
@@ -492,7 +508,7 @@ class MacroReplayer:
             or anchor is None
             or not any((anchor.name, anchor.automation_id, anchor.runtime_id))
         ):
-            return resolved, False
+            return resolved, False, initial_candidates
 
         def _within_tol(a: BBox, b: BBox, tol: int = 2) -> bool:
             return (
@@ -503,7 +519,7 @@ class MacroReplayer:
             )
 
         expected_pt = self._translated_reference_point(backend, anchor, step) if anchor.window_bbox.area > 0 else None
-        fresh, _, _ = resolve_anchor_live(
+        fresh, _, fresh_candidates = resolve_anchor_live(
             backend,
             anchor,
             click_x=step.x,
@@ -511,16 +527,17 @@ class MacroReplayer:
             min_score=min_score,
             expected_point=expected_pt,
         )
+        latest_candidates = fresh_candidates or initial_candidates
         if fresh is None:
-            return resolved, False
+            return resolved, False, initial_candidates
         if _within_tol(fresh.bbox, resolved.bbox):
-            return fresh, False
+            return fresh, False, latest_candidates
 
         latest = fresh
         deadline = time.monotonic() + settle_timeout_ms / 1000.0
         while time.monotonic() < deadline:
             time.sleep(0.035)
-            probe, _, _ = resolve_anchor_live(
+            probe, _, probe_candidates = resolve_anchor_live(
                 backend,
                 anchor,
                 click_x=step.x,
@@ -530,11 +547,13 @@ class MacroReplayer:
             )
             if probe is None:
                 break
+            if probe_candidates:
+                latest_candidates = probe_candidates
             settled = _within_tol(probe.bbox, latest.bbox)
             latest = probe
             if settled:
                 break
-        return latest, True
+        return latest, True, latest_candidates
 
     def _adapt_anchor(
         self,
@@ -601,14 +620,37 @@ class MacroReplayer:
         resolved: UIElement | None,
         *,
         candidates: list[UIElement] | None = None,
+        backend: UIABackend | None = None,
     ) -> tuple[int, int]:
         if resolved is not None and resolved.bbox.area > 0:
             if (resolved.source or "uia").casefold() == "uia":
-                return safe_click_point(
-                    resolved,
-                    siblings=candidates,
-                    click_rel=step.anchor.click_rel if step.anchor is not None else None,
-                )
+                pool = list(candidates or [])
+                click_rel = step.anchor.click_rel if step.anchor is not None else None
+                pt = safe_click_point(resolved, siblings=pool, click_rel=click_rel)
+                if backend is not None:
+                    for _ in range(2):
+                        try:
+                            hit = backend.probe_element_at_point(pt[0], pt[1])
+                        except Exception:
+                            hit = None
+                        if (
+                            hit is not None
+                            and hit.enabled
+                            and normalize_role(hit.role) in _INTERACTIVE_BLOCKER_ROLES
+                            and 0 < hit.bbox.area < resolved.bbox.area * 0.6
+                            and (
+                                (hit.runtime_id and resolved.runtime_id and hit.runtime_id != resolved.runtime_id)
+                                or hit.bbox != resolved.bbox
+                            )
+                        ):
+                            pool.append(hit)
+                            next_pt = safe_click_point(resolved, siblings=pool, click_rel=click_rel)
+                            if next_pt == pt:
+                                break
+                            pt = next_pt
+                        else:
+                            break
+                return pt
             return resolved.bbox.center
         # Coordinate-only steps must preserve the exact recorded click point.
         return step.x, step.y
@@ -643,8 +685,7 @@ class MacroReplayer:
             return True, "scrolled"
         if action == "type_text":
             if focus_before_type and resolved is not None and resolved.bbox.area > 0 and not resolved.focused:
-                fc = resolved.bbox.center
-                driver.click(int(fc[0]), int(fc[1]), button="left")
+                driver.click(px, py, button="left")
                 time.sleep(0.06)
             if backend is not None:
                 try:
@@ -669,8 +710,7 @@ class MacroReplayer:
                         )
                     )
                     if mismatch and focus_before_type and resolved is not None and resolved.bbox.area > 0:
-                        fc = resolved.bbox.center
-                        driver.click(int(fc[0]), int(fc[1]), button="left")
+                        driver.click(px, py, button="left")
                         time.sleep(0.06)
                         try:
                             live_focus = backend.focused_element()
@@ -916,11 +956,12 @@ class MacroReplayer:
                     return result
 
                 if resolved is not None and not dry_run:
-                    resolved, did_settle = self._settle_live_target(
+                    resolved, did_settle, candidates = self._settle_live_target(
                         backend,
                         step,
                         resolved,
                         min_score=min_anchor_score,
+                        candidates=candidates,
                     )
                     if did_settle and resolved is not None:
                         log.append(
@@ -1012,11 +1053,23 @@ class MacroReplayer:
                             )
                         return result
 
-                point = self._target_point(step, resolved, candidates=candidates)
+                point = self._target_point(step, resolved, candidates=candidates, backend=backend)
                 drift = 0.0
                 if resolved is not None and step.anchor is not None:
-                    old_point = self._anchor_reference_point(step.anchor, step)
-                    drift = math.hypot(point[0] - old_point[0], point[1] - old_point[1])
+                    if (resolved.source or "uia").casefold() == "uia" and step.anchor.bbox.area > 0:
+                        old_point = safe_click_point(
+                            UIElement(bbox=step.anchor.bbox),
+                            click_rel=step.anchor.click_rel,
+                        )
+                        point_drift = math.hypot(point[0] - old_point[0], point[1] - old_point[1])
+                        center_drift = math.hypot(
+                            resolved.bbox.center[0] - step.anchor.bbox.center[0],
+                            resolved.bbox.center[1] - step.anchor.bbox.center[1],
+                        )
+                        drift = min(point_drift, center_drift)
+                    else:
+                        old_point = self._anchor_reference_point(step.anchor, step)
+                        drift = math.hypot(point[0] - old_point[0], point[1] - old_point[1])
                     if drift > float(drift_pause_threshold_px):
                         log.append(
                             {
