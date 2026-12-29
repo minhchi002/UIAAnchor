@@ -10,7 +10,7 @@
 
 ![UIAAnchor demo](docs/demo.gif)
 
-*Live Windows 11 verification run: read-only pre-flight rehearsal → safe interior click aiming (dodging overlapping `×` button) → container disambiguation (`[GRP:Confirm] → Save`) → live UIA relocation after window drift → post-condition check & revision snapshot saved.*
+*Real native Windows 11 Win32 window (`Order Desk — Invoice Entry`) captured side-by-side with Windows Command Prompt running `rehearse`, `replay --adapt --strict-ambiguity` (safe interior typing dodging the overlapping `×` button, `[Confirm] → Save` groupbox disambiguation, and live `+92 px` UIA relocation with `pressed=on` toggle verification), and `versions`.*
 
 UIAAnchor is a standalone Windows macro recorder and replayer that anchors every recorded action to **Microsoft UI Automation (UIA)** semantics instead of relying only on raw screen coordinates. During playback it locates the live control again, checks state transitions such as `pressed=on/off`, and automatically relocates or pauses when the UI layout shifts.
 
