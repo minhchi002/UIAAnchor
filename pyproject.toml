@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uia-anchor"
-version = "0.6.0"
+version = "0.7.0"
 description = "Windows UIA-verified macro recorder and replayer that anchors each step to semantic controls instead of brittle coordinates."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,6 +36,33 @@ vision = [
   "Pillow>=10.0",
   "numpy>=1.26",
   "winocr>=0.0.15; sys_platform == 'win32'",
+]
+excel = [
+  "openpyxl>=3.1",
+]
+vlm-onnx = [
+  "Pillow>=10.0",
+  "numpy>=1.26",
+  "onnxruntime>=1.18",
+]
+vlm-gguf = [
+  "Pillow>=10.0",
+  "numpy>=1.26",
+  "llama-cpp-python>=0.2.90",
+]
+vlm-transformers = [
+  "Pillow>=10.0",
+  "numpy>=1.26",
+  "transformers>=4.44",
+  "torch>=2.2",
+]
+vlm = [
+  "Pillow>=10.0",
+  "numpy>=1.26",
+  "onnxruntime>=1.18",
+]
+packaging = [
+  "pyinstaller>=6.0",
 ]
 dev = ["pytest>=8.0", "ruff>=0.6", "numpy>=1.26"]
 

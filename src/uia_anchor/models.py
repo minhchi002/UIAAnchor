@@ -10,6 +10,23 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+CURRENT_SCHEMA_VERSION = 2
+CONTROL_FLOW_AND_DATA_ACTIONS = frozenset(
+    {
+        "if",
+        "loop",
+        "break",
+        "continue",
+        "set_var",
+        "increment_var",
+        "parse_int",
+        "load_table",
+        "write_table",
+        "append_row",
+        "export_csv",
+    }
+)
+
 TOGGLE_ON = "pressed=on"
 TOGGLE_OFF = "pressed=off"
 
@@ -122,6 +139,39 @@ def _parse_click_rel(raw: Any) -> list[float]:
             return []
         out.append(round(num, 4))
     return out if len(out) == 2 else []
+
+
+def migrate_macro_data(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Migrate a macro dictionary from schema v1 (or unspecified) to schema v2."""
+    data = dict(raw) if isinstance(raw, dict) else {}
+    version = 1
+    try:
+        version = int(data.get("schema_version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version < 1:
+        version = 1
+    raw_steps = data.get("steps")
+    if isinstance(raw_steps, list):
+        migrated_steps: list[Any] = []
+        for item in raw_steps:
+            if not isinstance(item, dict):
+                continue
+            step_copy = dict(item)
+            anchor_raw = step_copy.get("anchor")
+            if isinstance(anchor_raw, dict):
+                anchor_copy = dict(anchor_raw)
+                anchor_copy.setdefault("click_rel", [])
+                anchor_copy.setdefault("window_bbox", {"x": 0, "y": 0, "width": 0, "height": 0})
+                anchor_copy.setdefault("semantic_target", "")
+                anchor_copy.setdefault("vlm_bbox", {"x": 0, "y": 0, "width": 0, "height": 0})
+                step_copy["anchor"] = anchor_copy
+            step_copy.setdefault("clear_first", False)
+            step_copy.setdefault("target_description", "")
+            migrated_steps.append(step_copy)
+        data["steps"] = migrated_steps
+    data["schema_version"] = CURRENT_SCHEMA_VERSION if version <= CURRENT_SCHEMA_VERSION else version
+    return data
 
 
 @dataclass
@@ -245,6 +295,8 @@ class UIAElementAnchor:
     image_offset: list[int] = field(default_factory=list)
     click_rel: list[float] = field(default_factory=list)
     window_bbox: BBox = field(default_factory=BBox)
+    semantic_target: str = ""
+    vlm_bbox: BBox = field(default_factory=BBox)
 
     @classmethod
     def from_element(
@@ -261,6 +313,8 @@ class UIAElementAnchor:
         image_offset: list[int] | None = None,
         click_rel: list[float] | None = None,
         window_bbox: BBox | None = None,
+        semantic_target: str = "",
+        vlm_bbox: BBox | None = None,
     ) -> UIAElementAnchor:
         return cls(
             name=(element.name or "").strip()[:160],
@@ -283,11 +337,13 @@ class UIAElementAnchor:
             image_offset=[int(v) for v in (image_offset or [])[:2]],
             click_rel=_parse_click_rel(click_rel),
             window_bbox=BBox.from_dict(window_bbox.to_dict()) if window_bbox is not None else BBox(),
+            semantic_target=(semantic_target or "").strip()[:240],
+            vlm_bbox=BBox.from_dict(vlm_bbox.to_dict()) if vlm_bbox is not None else BBox(),
         )
 
     @property
     def display_name(self) -> str:
-        return self.name or self.automation_id or self.role or "unknown"
+        return self.name or self.automation_id or self.semantic_target or self.role or "unknown"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -311,6 +367,8 @@ class UIAElementAnchor:
             "image_offset": list(self.image_offset),
             "click_rel": list(self.click_rel),
             "window_bbox": self.window_bbox.to_dict(),
+            "semantic_target": self.semantic_target,
+            "vlm_bbox": self.vlm_bbox.to_dict(),
         }
 
     @classmethod
@@ -345,6 +403,8 @@ class UIAElementAnchor:
             image_offset=image_offset,
             click_rel=_parse_click_rel(raw.get("click_rel")),
             window_bbox=BBox.from_dict(raw.get("window_bbox") if isinstance(raw.get("window_bbox"), dict) else {}),
+            semantic_target=str(raw.get("semantic_target") or "")[:240],
+            vlm_bbox=BBox.from_dict(raw.get("vlm_bbox") if isinstance(raw.get("vlm_bbox"), dict) else {}),
         )
 
 
@@ -396,7 +456,7 @@ class UIAPostCondition:
 @dataclass
 class MacroStep:
     step_index: int = 1
-    action: str = "click"  # click | double_click | right_click | type_text | press_key | hotkey | scroll
+    action: str = "click"  # click | double_click | right_click | type_text | press_key | hotkey | scroll | if | loop | ...
     x: int = 0
     y: int = 0
     button: str = "left"
@@ -412,9 +472,27 @@ class MacroStep:
     sensitive: bool = False
     clear_first: bool = False
     meta: dict[str, Any] = field(default_factory=dict)
+    # Schema v2 optional fields (omitted from serialized JSON when empty/default for flat steps)
+    target_description: str = ""
+    condition: dict[str, Any] = field(default_factory=dict)
+    then_steps: list[MacroStep] = field(default_factory=list)
+    elif_branches: list[dict[str, Any]] = field(default_factory=list)
+    else_steps: list[MacroStep] = field(default_factory=list)
+    loop_kind: str = ""  # count | while | until | for_each_row
+    loop_count: int = 0
+    max_iterations: int = 100
+    loop_source: str = ""
+    row_var: str = "row"
+    body_steps: list[MacroStep] = field(default_factory=list)
+    var_name: str = ""
+    var_value: str = ""
+    table_path: str = ""
+    table_sheet: str = ""
+    table_has_header: bool = True
+    row_values: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "step_index": self.step_index,
             "action": self.action,
             "x": self.x,
@@ -433,11 +511,86 @@ class MacroStep:
             "clear_first": self.clear_first,
             "meta": dict(self.meta),
         }
+        if self.target_description:
+            payload["target_description"] = self.target_description
+        is_flow = (self.action or "").strip().casefold() in CONTROL_FLOW_AND_DATA_ACTIONS
+        if is_flow or any(
+            (
+                self.condition,
+                self.then_steps,
+                self.elif_branches,
+                self.else_steps,
+                self.loop_kind,
+                self.loop_count,
+                self.loop_source,
+                self.body_steps,
+                self.var_name,
+                self.var_value,
+                self.table_path,
+                self.table_sheet,
+                self.row_values,
+            )
+        ):
+            payload.update(
+                {
+                    "condition": dict(self.condition),
+                    "then_steps": [s.to_dict() for s in self.then_steps],
+                    "elif_branches": [
+                        {
+                            "condition": dict(br.get("condition") or {}),
+                            "steps": [s.to_dict() for s in (br.get("steps") or [])],
+                        }
+                        for br in self.elif_branches
+                    ],
+                    "else_steps": [s.to_dict() for s in self.else_steps],
+                    "loop_kind": self.loop_kind,
+                    "loop_count": self.loop_count,
+                    "max_iterations": self.max_iterations,
+                    "loop_source": self.loop_source,
+                    "row_var": self.row_var,
+                    "body_steps": [s.to_dict() for s in self.body_steps],
+                    "var_name": self.var_name,
+                    "var_value": self.var_value,
+                    "table_path": self.table_path,
+                    "table_sheet": self.table_sheet,
+                    "table_has_header": self.table_has_header,
+                    "row_values": list(self.row_values),
+                }
+            )
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None, default_index: int = 1) -> MacroStep:
         raw = data if isinstance(data, dict) else {}
         anchor_raw = raw.get("anchor")
+        then_steps = [
+            cls.from_dict(item, default_index=idx)
+            for idx, item in enumerate(raw.get("then_steps") or [], start=1)
+            if isinstance(item, dict)
+        ]
+        else_steps = [
+            cls.from_dict(item, default_index=idx)
+            for idx, item in enumerate(raw.get("else_steps") or [], start=1)
+            if isinstance(item, dict)
+        ]
+        body_steps = [
+            cls.from_dict(item, default_index=idx)
+            for idx, item in enumerate(raw.get("body_steps") or [], start=1)
+            if isinstance(item, dict)
+        ]
+        elif_branches: list[dict[str, Any]] = []
+        for br in raw.get("elif_branches") or []:
+            if not isinstance(br, dict):
+                continue
+            br_cond = dict(br.get("condition") or {}) if isinstance(br.get("condition"), dict) else {}
+            br_steps = [
+                cls.from_dict(item, default_index=idx)
+                for idx, item in enumerate(br.get("steps") or [], start=1)
+                if isinstance(item, dict)
+            ]
+            elif_branches.append({"condition": br_cond, "steps": br_steps})
+        raw_rows = raw.get("row_values")
+        row_values = [str(v) for v in raw_rows] if isinstance(raw_rows, (list, tuple)) else []
         return cls(
             step_index=_int_field(raw, "step_index", default_index),
             action=str(raw.get("action") or "click"),
@@ -458,6 +611,23 @@ class MacroStep:
             sensitive=bool(raw.get("sensitive", False)),
             clear_first=bool(raw.get("clear_first", False)),
             meta=dict(raw.get("meta") or {}) if isinstance(raw.get("meta"), dict) else {},
+            target_description=str(raw.get("target_description") or "")[:240],
+            condition=dict(raw.get("condition") or {}) if isinstance(raw.get("condition"), dict) else {},
+            then_steps=then_steps,
+            elif_branches=elif_branches,
+            else_steps=else_steps,
+            loop_kind=str(raw.get("loop_kind") or "").strip().casefold(),
+            loop_count=_int_field(raw, "loop_count", 0),
+            max_iterations=max(1, _int_field(raw, "max_iterations", 100)),
+            loop_source=str(raw.get("loop_source") or ""),
+            row_var=(str(raw.get("row_var") or "row").strip() or "row"),
+            body_steps=body_steps,
+            var_name=str(raw.get("var_name") or "").strip(),
+            var_value=str(raw.get("var_value") or ""),
+            table_path=str(raw.get("table_path") or ""),
+            table_sheet=str(raw.get("table_sheet") or ""),
+            table_has_header=bool(raw.get("table_has_header", True)),
+            row_values=row_values,
         )
 
 
@@ -468,7 +638,7 @@ class UserMacro:
     description: str = ""
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
-    schema_version: int = 1
+    schema_version: int = CURRENT_SCHEMA_VERSION
     steps: list[MacroStep] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
 
@@ -481,6 +651,7 @@ class UserMacro:
             description=description.strip(),
             created_at=now,
             updated_at=now,
+            schema_version=CURRENT_SCHEMA_VERSION,
             steps=list(steps or []),
         )
         macro.reindex()
@@ -489,6 +660,15 @@ class UserMacro:
     def reindex(self) -> None:
         for idx, step in enumerate(self.steps, start=1):
             step.step_index = idx
+            for sub_idx, child in enumerate(step.then_steps, start=1):
+                child.step_index = sub_idx
+            for br in step.elif_branches:
+                for sub_idx, child in enumerate(br.get("steps") or [], start=1):
+                    child.step_index = sub_idx
+            for sub_idx, child in enumerate(step.else_steps, start=1):
+                child.step_index = sub_idx
+            for sub_idx, child in enumerate(step.body_steps, start=1):
+                child.step_index = sub_idx
 
     def summary_dict(self) -> dict[str, Any]:
         apps = sorted({s.anchor.app_name for s in self.steps if s.anchor and s.anchor.app_name})
@@ -497,6 +677,7 @@ class UserMacro:
             "macro_id": self.macro_id,
             "name": self.name,
             "description": self.description,
+            "schema_version": self.schema_version,
             "steps": len(self.steps),
             "actions": actions,
             "apps": apps,
@@ -518,7 +699,7 @@ class UserMacro:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> UserMacro:
-        raw = data if isinstance(data, dict) else {}
+        raw = migrate_macro_data(data if isinstance(data, dict) else {})
         steps = [
             MacroStep.from_dict(item, default_index=idx)
             for idx, item in enumerate(raw.get("steps") or [], start=1)
@@ -530,7 +711,7 @@ class UserMacro:
             description=str(raw.get("description") or ""),
             created_at=float(raw.get("created_at") or time.time()),
             updated_at=float(raw.get("updated_at") or time.time()),
-            schema_version=int(raw.get("schema_version") or 1),
+            schema_version=int(raw.get("schema_version") or CURRENT_SCHEMA_VERSION),
             steps=steps,
             meta=dict(raw.get("meta") or {}) if isinstance(raw.get("meta"), dict) else {},
         )

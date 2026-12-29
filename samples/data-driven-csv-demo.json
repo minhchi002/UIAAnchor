@@ -1,0 +1,57 @@
+{
+  "schema_version": 2,
+  "macro_id": "dd0700000001",
+  "name": "data-driven-csv-demo",
+  "description": "Template: load a CSV file, loop through each row, branch with If/Else, and type templated values.",
+  "steps": [
+    {
+      "step_index": 1,
+      "action": "set_var",
+      "var_name": "processed",
+      "var_value": "0"
+    },
+    {
+      "step_index": 2,
+      "action": "load_table",
+      "var_name": "rows",
+      "table_path": "samples/customers-sample.csv",
+      "table_has_header": true
+    },
+    {
+      "step_index": 3,
+      "action": "loop",
+      "loop_kind": "for_each_row",
+      "loop_source": "rows",
+      "row_var": "row",
+      "max_iterations": 50,
+      "body_steps": [
+        {
+          "step_index": 1,
+          "action": "if",
+          "condition": {
+            "type": "var_contains",
+            "left": "${row.email}",
+            "value": "@example.com"
+          },
+          "then_steps": [
+            {
+              "step_index": 1,
+              "action": "type_text",
+              "text": "Hello ${row.name} (${row.email})",
+              "target_description": "message input box in the demo app",
+              "post_delay_ms": 0
+            },
+            {
+              "step_index": 2,
+              "action": "increment_var",
+              "var_name": "processed",
+              "var_value": "1"
+            }
+          ],
+          "else_steps": []
+        }
+      ]
+    }
+  ],
+  "meta": {}
+}

@@ -11,6 +11,7 @@ Review any imported macro before replaying it (a macro is a sequence of mouse/ke
 | `search-demo.json` | Click a search field, type `UIAAnchor`, press Enter | UIA edit anchor, typing buffer, `press_key` |
 | `profile-form-demo.json` | Fill name/notes fields and click Save | Multiple clicks, `type_text`, safe non-password form fields |
 | `ocr-fallback-demo.json` | Click a Submit button with OCR metadata | `ocr_text` / `ocr_bbox` fallback when UIA cannot find the control |
+| `data-driven-csv-demo.json` | Load `customers-sample.csv`, loop rows, branch with `If/Else`, type templated text | Schema v2 `load_table`, `for_each_row`, `if`, `${row.name}`, `target_description` |
 
 No sample contains password inputs or API keys.
 

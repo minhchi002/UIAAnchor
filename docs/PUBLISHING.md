@@ -9,8 +9,9 @@ Current release: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.6.0
 Artifacts:
 
 - `UIAAnchor.exe` — single-file windowed GUI built with PyInstaller (`packaging/build_exe.ps1`).
-- `uia_anchor-0.6.0-py3-none-any.whl` — Python wheel.
-- `uia_anchor-0.6.0.tar.gz` — source distribution.
+- `UIAAnchorCLI.exe` — single-file console/headless CLI built without Tkinter (`packaging/build_exe.ps1`).
+- `uia_anchor-0.7.0-py3-none-any.whl` — Python wheel.
+- `uia_anchor-0.7.0.tar.gz` — source distribution.
 
 Rebuild Python artifacts:
 

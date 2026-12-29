@@ -15,12 +15,13 @@ from uia_anchor.gui_logic import (
     duplicate_macro,
     duplicate_step,
     filter_macro_summaries,
-    format_step_rows,
+    flatten_macro_view,
+    insert_step_at_path,
     macro_status_text,
     move_step,
     reorder_steps,
 )
-from uia_anchor.models import UserMacro
+from uia_anchor.models import MacroStep, UserMacro
 from uia_anchor.recorder import MacroRecorder
 from uia_anchor.replayer import MacroReplayer
 from uia_anchor.storage import MacroStore
@@ -74,6 +75,9 @@ class MacroManagerApp:
         self.search_var = tk.StringVar(value="")
         self.adapt_var = tk.BooleanVar(value=False)
         self.paste_var = tk.BooleanVar(value=False)
+        self.self_heal_var = tk.BooleanVar(value=True)
+        self.vlm_var = tk.BooleanVar(value=False)
+        self._step_view_rows: list[Any] = []
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Control-z>", lambda _event: self._undo())
@@ -155,6 +159,12 @@ class MacroManagerApp:
         ):
             tk.Button(step_actions, text=label, command=command).pack(side=tk.LEFT, padx=2)
 
+        block_actions = tk.Frame(right)
+        block_actions.pack(fill=tk.X, pady=2)
+        tk.Button(block_actions, text="+ If/Else", command=self._add_if_block).pack(side=tk.LEFT, padx=2)
+        tk.Button(block_actions, text="+ Loop", command=self._add_loop_block).pack(side=tk.LEFT, padx=2)
+        tk.Button(block_actions, text="+ Data/Var", command=self._add_data_step).pack(side=tk.LEFT, padx=2)
+
         replay_actions = tk.Frame(right)
         replay_actions.pack(fill=tk.X, pady=4)
         for label, command in (
@@ -167,14 +177,24 @@ class MacroManagerApp:
             self._action_buttons.append(btn)
         tk.Checkbutton(
             replay_actions,
-            text="Adapt anchors after replay",
+            text="Adapt anchors",
             variable=self.adapt_var,
-        ).pack(side=tk.LEFT, padx=8)
+        ).pack(side=tk.LEFT, padx=5)
         tk.Checkbutton(
             replay_actions,
-            text="Paste text (Unicode)",
+            text="Paste Unicode",
             variable=self.paste_var,
-        ).pack(side=tk.LEFT, padx=6)
+        ).pack(side=tk.LEFT, padx=5)
+        tk.Checkbutton(
+            replay_actions,
+            text="Self-heal",
+            variable=self.self_heal_var,
+        ).pack(side=tk.LEFT, padx=5)
+        tk.Checkbutton(
+            replay_actions,
+            text="Local VLM",
+            variable=self.vlm_var,
+        ).pack(side=tk.LEFT, padx=5)
 
         tk.Label(right, text="Result / log", anchor="w").pack(fill=tk.X, pady=(6, 0))
         log_frame = tk.Frame(right)
@@ -273,13 +293,123 @@ class MacroManagerApp:
 
     def _refresh_steps(self, *, select: int | None = None) -> None:
         self.step_list.delete(0, tk.END)
-        for row in format_step_rows(self.current_macro):
-            self.step_list.insert(tk.END, row)
-        if self.current_macro is not None and select is not None and self.current_macro.steps:
-            idx = max(0, min(len(self.current_macro.steps) - 1, int(select)))
+        self._step_view_rows = flatten_macro_view(self.current_macro)
+        for row in self._step_view_rows:
+            self.step_list.insert(tk.END, row.label)
+        if self.current_macro is not None and select is not None and self._step_view_rows:
+            idx = max(0, min(len(self._step_view_rows) - 1, int(select)))
             self.step_list.selection_clear(0, tk.END)
             self.step_list.selection_set(idx)
             self.step_list.see(idx)
+
+    def _selected_top_level_index(self) -> int | None:
+        view_idx = self._selected_step_index()
+        if view_idx is None or not (0 <= view_idx < len(self._step_view_rows)):
+            return None
+        row = self._step_view_rows[view_idx]
+        if row.is_header or len(row.path) != 1:
+            return None
+        return int(row.path[0])
+
+    def _add_if_block(self) -> None:
+        if self.current_macro is None:
+            return
+        cond_type = simpledialog.askstring(
+            "Add If/Else Block",
+            "Condition type (e.g. uia_exists, ocr_exists, var_equals, window_title, file_exists):",
+            initialvalue="var_equals",
+            parent=self.root,
+        )
+        if not cond_type:
+            return
+        cond_value = simpledialog.askstring(
+            "Add If/Else Block",
+            "Target name/text/value (or var=value for var_equals):",
+            parent=self.root,
+        ) or ""
+        spec: dict[str, Any] = {"type": cond_type.strip().casefold()}
+        if spec["type"] in ("var_equals", "var_not_equals", "var_contains", "var_startswith", "var_regex") and "=" in cond_value:
+            k, v = cond_value.split("=", 1)
+            spec["var"] = k.strip()
+            spec["value"] = v.strip()
+        elif spec["type"] in ("uia_exists", "uia_not_exists", "element_exists", "element_not_exists"):
+            spec["name"] = cond_value
+        elif spec["type"] in ("ocr_exists", "ocr_not_exists"):
+            spec["text"] = cond_value
+        elif spec["type"] in ("file_exists", "file_not_exists"):
+            spec["path"] = cond_value
+        else:
+            spec["value"] = cond_value
+        self.history.push(self.current_macro)
+        block = MacroStep(action="if", condition=spec, then_steps=[], else_steps=[])
+        insert_step_at_path(self.current_macro, (), block)
+        self._save_and_reload(select_step=len(self.current_macro.steps) - 1)
+        self._set_status("Added If/Else block")
+
+    def _add_loop_block(self) -> None:
+        if self.current_macro is None:
+            return
+        kind = simpledialog.askstring(
+            "Add Loop Block",
+            "Loop kind (count, while, until, for_each_row):",
+            initialvalue="count",
+            parent=self.root,
+        )
+        if not kind:
+            return
+        norm_kind = kind.strip().casefold()
+        loop_count = 0
+        loop_source = ""
+        if norm_kind == "count":
+            count_val = simpledialog.askinteger("Add Loop Block", "Iteration count:", initialvalue=3, minvalue=1, parent=self.root)
+            if count_val is None:
+                return
+            loop_count = int(count_val)
+        elif norm_kind == "for_each_row":
+            loop_source = simpledialog.askstring(
+                "Add Loop Block",
+                "CSV/XLSX path or table variable name (default: rows):",
+                initialvalue="rows",
+                parent=self.root,
+            ) or "rows"
+        self.history.push(self.current_macro)
+        block = MacroStep(
+            action="loop",
+            loop_kind=norm_kind,
+            loop_count=loop_count,
+            max_iterations=max(10, loop_count or 100),
+            loop_source=loop_source,
+            row_var="row",
+            body_steps=[],
+        )
+        insert_step_at_path(self.current_macro, (), block)
+        self._save_and_reload(select_step=len(self.current_macro.steps) - 1)
+        self._set_status("Added Loop block")
+
+    def _add_data_step(self) -> None:
+        if self.current_macro is None:
+            return
+        action = simpledialog.askstring(
+            "Add Data/Variable Step",
+            "Action (set_var, increment_var, parse_int, load_table, write_table, append_row, export_csv):",
+            initialvalue="set_var",
+            parent=self.root,
+        )
+        if not action:
+            return
+        norm = action.strip().casefold()
+        self.history.push(self.current_macro)
+        if norm in ("load_table", "write_table", "append_row", "export_csv"):
+            path = simpledialog.askstring("Data Step", "CSV/XLSX file path:", parent=self.root) or ""
+            var_name = simpledialog.askstring("Data Step", "Table variable name (default: rows):", initialvalue="rows", parent=self.root) or "rows"
+            step = MacroStep(action=norm, table_path=path, var_name=var_name)
+        else:
+            var_name = simpledialog.askstring("Variable Step", "Variable name:", parent=self.root) or "count"
+            var_value = simpledialog.askstring("Variable Step", "Value / template / delta:", initialvalue="0", parent=self.root) or ""
+            step = MacroStep(action=norm, var_name=var_name, var_value=var_value)
+        insert_step_at_path(self.current_macro, (), step)
+        self._save_and_reload(select_step=len(self.current_macro.steps) - 1)
+        self._set_status(f"Added {norm} step")
 
     def _save_and_reload(self, *, select_step: int | None = None) -> None:
         if self.current_macro is None:
@@ -403,6 +533,10 @@ class MacroManagerApp:
             ("scroll_dy", str(step.scroll_dy)),
             ("wait_before_ms", str(step.wait_before_ms)),
             ("post_delay_ms", str(step.post_delay_ms)),
+            ("target_description", step.target_description),
+            ("var_name", step.var_name),
+            ("var_value", step.var_value),
+            ("table_path", step.table_path),
         ]
         vars_map: dict[str, Any] = {}
         for row, (name, value) in enumerate(fields):
@@ -522,6 +656,8 @@ class MacroManagerApp:
                 on_ui_change="relocate",
                 adapt=bool(self.adapt_var.get()),
                 paste_text=bool(self.paste_var.get()),
+                self_heal=bool(self.self_heal_var.get()),
+                vlm_fallback=bool(self.vlm_var.get()),
             )
             from pathlib import Path
 
@@ -654,8 +790,17 @@ class MacroManagerApp:
         )
         adapt = bool(self.adapt_var.get())
         paste_text = bool(self.paste_var.get())
+        self_heal = bool(self.self_heal_var.get())
+        vlm_fallback = bool(self.vlm_var.get())
         self._start_worker(
-            lambda: replayer.replay(macro, dry_run=dry_run, adapt=adapt, paste_text=paste_text),
+            lambda: replayer.replay(
+                macro,
+                dry_run=dry_run,
+                adapt=adapt,
+                paste_text=paste_text,
+                self_heal=self_heal,
+                vlm_fallback=vlm_fallback,
+            ),
             dry_run=dry_run,
             label="dry-run" if dry_run else "replay",
         )
@@ -670,8 +815,15 @@ class MacroManagerApp:
         )
         adapt = bool(self.adapt_var.get())
         paste_text = bool(self.paste_var.get())
+        self_heal = bool(self.self_heal_var.get())
+        vlm_fallback = bool(self.vlm_var.get())
         self._start_worker(
-            lambda: replayer.resume_paused_replay(adapt=adapt, paste_text=paste_text),
+            lambda: replayer.resume_paused_replay(
+                adapt=adapt,
+                paste_text=paste_text,
+                self_heal=self_heal,
+                vlm_fallback=vlm_fallback,
+            ),
             dry_run=False,
             label="resume",
         )

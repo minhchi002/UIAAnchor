@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from uia_anchor.models import MacroStep, UserMacro
@@ -21,8 +22,29 @@ _EDITABLE_STEP_FIELDS = frozenset(
         "wait_before_ms",
         "post_delay_ms",
         "clear_first",
+        "target_description",
+        "var_name",
+        "var_value",
+        "table_path",
+        "table_sheet",
+        "loop_kind",
+        "loop_count",
+        "max_iterations",
+        "loop_source",
+        "row_var",
     }
 )
+
+
+@dataclass
+class StepViewRow:
+    """Flattened display row for nested If/Else and Loop macro blocks."""
+
+    label: str
+    path: tuple[Any, ...]
+    depth: int
+    action: str
+    is_header: bool = False
 
 
 class EditHistory:
@@ -82,17 +104,32 @@ def describe_step(index: int, step: MacroStep) -> str:
         parts.append(step.key)
     elif action == "hotkey":
         parts.append("+".join(step.keys))
+    elif action == "if":
+        ctype = str(step.condition.get("type") or "condition")
+        parts.append(f"[{ctype}] (then:{len(step.then_steps)} else:{len(step.else_steps)})")
+    elif action == "loop":
+        kind = step.loop_kind or "count"
+        detail = f"x{step.loop_count}" if kind == "count" else (step.loop_source or step.table_path or str(step.condition.get("type") or ""))
+        parts.append(f"[{kind} {detail} max={step.max_iterations}] ({len(step.body_steps)} steps)")
+    elif action in ("set_var", "increment_var", "parse_int"):
+        parts.append(f"{step.var_name}={step.var_value!r}")
+    elif action in ("load_table", "write_table", "append_row", "export_csv"):
+        parts.append(f"{step.table_path}")
     anchor = step.anchor
     if anchor is not None:
-        label = anchor.name or anchor.automation_id or anchor.ocr_text or anchor.role
+        label = anchor.name or anchor.automation_id or anchor.ocr_text or anchor.semantic_target or anchor.role
         if label:
             parts.append(f"-> {label[:36]}")
         if anchor.ocr_text and not anchor.name and not anchor.automation_id:
             parts.append("[OCR]")
         if anchor.image_template:
             parts.append("[IMG]")
+        if anchor.semantic_target or step.target_description:
+            parts.append("[VLM]")
         if anchor.pressed_before:
             parts.append(f"[{anchor.pressed_before}]")
+    elif step.target_description:
+        parts.append(f'-> "{step.target_description[:36]}" [VLM]')
     if step.clear_first:
         parts.append("[CLEAR]")
     if step.wait_before_ms > 0:
@@ -106,6 +143,111 @@ def format_step_rows(macro: UserMacro | None) -> list[str]:
     if macro is None:
         return []
     return [describe_step(idx, step) for idx, step in enumerate(macro.steps)]
+
+
+def flatten_macro_view(macro: UserMacro | None) -> list[StepViewRow]:
+    """Flatten nested If/Else and Loop blocks into indented rows with stable edit paths."""
+    if macro is None:
+        return []
+    rows: list[StepViewRow] = []
+
+    def _walk(steps: list[MacroStep], parent_path: tuple[Any, ...], depth: int) -> None:
+        indent = "  " * depth
+        for idx, step in enumerate(steps):
+            path = (*parent_path, idx)
+            rows.append(
+                StepViewRow(
+                    label=indent + describe_step(idx, step),
+                    path=path,
+                    depth=depth,
+                    action=(step.action or "click").casefold(),
+                )
+            )
+            act = (step.action or "").casefold()
+            if act == "if":
+                rows.append(StepViewRow(label=f"{indent}  THEN:", path=(*path, "then"), depth=depth + 1, action="branch", is_header=True))
+                _walk(step.then_steps, (*path, "then"), depth + 2)
+                for br_i, br in enumerate(step.elif_branches):
+                    ctype = str((br.get("condition") or {}).get("type") or "condition")
+                    rows.append(StepViewRow(label=f"{indent}  ELIF [{ctype}]:", path=(*path, f"elif:{br_i}"), depth=depth + 1, action="branch", is_header=True))
+                    _walk(list(br.get("steps") or []), (*path, f"elif:{br_i}"), depth + 2)
+                if step.else_steps:
+                    rows.append(StepViewRow(label=f"{indent}  ELSE:", path=(*path, "else"), depth=depth + 1, action="branch", is_header=True))
+                    _walk(step.else_steps, (*path, "else"), depth + 2)
+            elif act == "loop":
+                rows.append(StepViewRow(label=f"{indent}  BODY:", path=(*path, "body"), depth=depth + 1, action="branch", is_header=True))
+                _walk(step.body_steps, (*path, "body"), depth + 2)
+
+    _walk(macro.steps, (), 0)
+    return rows
+
+
+def _get_step_list_at_path(macro: UserMacro, list_path: tuple[Any, ...]) -> list[MacroStep] | None:
+    current = macro.steps
+    idx = 0
+    while idx < len(list_path):
+        step_pos = int(list_path[idx])
+        branch = str(list_path[idx + 1])
+        idx += 2
+        if not (0 <= step_pos < len(current)):
+            return None
+        owner = current[step_pos]
+        if branch == "then":
+            current = owner.then_steps
+        elif branch == "else":
+            current = owner.else_steps
+        elif branch == "body":
+            current = owner.body_steps
+        elif branch.startswith("elif:"):
+            br_i = int(branch.split(":", 1)[1])
+            if 0 <= br_i < len(owner.elif_branches):
+                current = owner.elif_branches[br_i].setdefault("steps", [])
+            else:
+                return None
+        else:
+            return None
+    return current
+
+
+def insert_step_at_path(macro: UserMacro, list_path: tuple[Any, ...], step: MacroStep, *, index: int | None = None) -> UserMacro:
+    target_list = _get_step_list_at_path(macro, list_path)
+    if target_list is None:
+        return macro
+    if index is None or index >= len(target_list):
+        target_list.append(step)
+    else:
+        target_list.insert(max(0, int(index)), step)
+    macro.reindex()
+    return macro
+
+
+def delete_step_at_path(macro: UserMacro, step_path: tuple[Any, ...]) -> UserMacro:
+    if not step_path or len(step_path) % 2 == 0:
+        return macro
+    parent_list = _get_step_list_at_path(macro, step_path[:-1])
+    idx = int(step_path[-1])
+    if parent_list is not None and 0 <= idx < len(parent_list):
+        parent_list.pop(idx)
+        macro.reindex()
+    return macro
+
+
+def move_step_at_path(macro: UserMacro, step_path: tuple[Any, ...], delta: int) -> UserMacro:
+    if not step_path or len(step_path) % 2 == 0:
+        return macro
+    parent_list = _get_step_list_at_path(macro, step_path[:-1])
+    if parent_list is None or not parent_list:
+        return macro
+    src = int(step_path[-1])
+    if not (0 <= src < len(parent_list)):
+        return macro
+    dst = max(0, min(len(parent_list) - 1, src + int(delta)))
+    if src == dst:
+        return macro
+    item = parent_list.pop(src)
+    parent_list.insert(dst, item)
+    macro.reindex()
+    return macro
 
 
 def reorder_steps(macro: UserMacro, from_index: int, to_index: int) -> UserMacro:
@@ -163,7 +305,7 @@ def apply_step_edits(macro: UserMacro, index: int, updates: dict[str, Any]) -> U
                 normalized[field_name] = [str(part).strip() for part in value if str(part).strip()]
             else:
                 normalized[field_name] = []
-        elif field_name in ("x", "y", "scroll_dx", "scroll_dy", "wait_before_ms", "post_delay_ms"):
+        elif field_name in ("x", "y", "scroll_dx", "scroll_dy", "wait_before_ms", "post_delay_ms", "loop_count", "max_iterations"):
             try:
                 normalized[field_name] = int(value)
             except (TypeError, ValueError):

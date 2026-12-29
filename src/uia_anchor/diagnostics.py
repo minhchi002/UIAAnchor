@@ -9,11 +9,13 @@ import sys
 from typing import Any
 
 from uia_anchor import __version__
+from uia_anchor.data_table import excel_available
 from uia_anchor.models import UIElement
 from uia_anchor.ocr_backend import ocr_info
 from uia_anchor.storage import MacroStore
 from uia_anchor.uia_backend import UIABackend, WindowsUIABackend
 from uia_anchor.vision_backend import image_info
+from uia_anchor.vlm_backend import vlm_info
 
 
 def _module_available(name: str) -> bool:
@@ -140,6 +142,8 @@ def doctor(store: MacroStore, *, backend: UIABackend | None = None) -> dict[str,
         "dependencies": deps,
         "ocr": ocr_info(),
         "image": image_info(),
+        "vlm": vlm_info(),
+        "excel": {"available": excel_available()},
         "store": store_info,
         "foreground": foreground,
         "live_uia": {"ok": live_uia_ok, "error": live_uia_error},

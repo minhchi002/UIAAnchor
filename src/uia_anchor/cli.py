@@ -1,4 +1,4 @@
-"""Command line interface for UIAAnchor."""
+"""Command line interface for UIAAnchor (GUI-free unless ``gui`` is invoked)."""
 
 from __future__ import annotations
 
@@ -12,20 +12,81 @@ from typing import Any
 from uia_anchor import __version__
 from uia_anchor.codegen import macro_to_python_script
 from uia_anchor.diagnostics import _element_summary, doctor, inspect_focused, inspect_point, inspect_query
+from uia_anchor.headless import (
+    StoreExecutionLock,
+    StoreLockedError,
+    export_standalone_exe,
+    write_json_output,
+    write_jsonl_log,
+    write_scheduler_bundle,
+)
 from uia_anchor.recorder import MacroRecorder, normalize_key_name
 from uia_anchor.replayer import MacroReplayer
 from uia_anchor.storage import MacroStore, StoreError
 from uia_anchor.uia_backend import WindowsUIABackend
 from uia_anchor.validation import validate_macro
+from uia_anchor.variables import parse_cli_vars
+from uia_anchor.vlm_backend import VLMConfig
 
 
-def _print_json(data: Any) -> None:
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+def _print_json(data: Any, *, quiet: bool = False) -> None:
+    if not quiet:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def _parse_hotkey(value: str) -> tuple[str, ...]:
     text = (value or "").replace(" + ", "+").strip()
     return tuple(normalize_key_name(part.strip()) for part in text.split("+") if part.strip())
+
+
+def _add_vlm_args(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--vlm", action="store_true", help="Enable optional offline local VLM fallback")
+    group.add_argument("--no-vlm", action="store_true", help="Disable offline local VLM fallback")
+    parser.add_argument(
+        "--vlm-backend",
+        choices=("auto", "omniparser", "florence2", "qwen_vl", "llama_cpp", "onnx"),
+        default=None,
+        help="Offline VLM backend adapter (default: auto)",
+    )
+    parser.add_argument("--vlm-model", default=None, help="Local filesystem path to VLM model weights (no URLs)")
+    parser.add_argument(
+        "--vlm-device",
+        choices=("auto", "cpu", "cuda", "dml"),
+        default=None,
+        help="Execution device for local VLM (default: auto)",
+    )
+    parser.add_argument("--vlm-min-confidence", type=float, default=None, help="Minimum VLM confidence (0.0-1.0)")
+    parser.add_argument("--vlm-timeout-ms", type=int, default=None, help="Timeout for local VLM inference in ms")
+
+
+def _add_headless_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--headless", action="store_true", help="Run in headless/background mode without GUI state")
+    parser.add_argument("--quiet", action="store_true", help="Suppress JSON stdout output")
+    parser.add_argument("--log-file", default=None, help="Append JSONL replay logs to this file")
+    parser.add_argument("--json-output", default=None, help="Write final replay result JSON atomically to this file")
+    parser.add_argument("--no-lock", action="store_true", help="Do not acquire per-store run lock file")
+
+
+def _build_vlm_config(args: argparse.Namespace) -> VLMConfig | None:
+    overrides: dict[str, Any] = {}
+    if getattr(args, "vlm", False):
+        overrides["enabled"] = True
+    elif getattr(args, "no_vlm", False):
+        overrides["enabled"] = False
+    if getattr(args, "vlm_backend", None) is not None:
+        overrides["backend"] = args.vlm_backend
+    if getattr(args, "vlm_model", None) is not None:
+        overrides["model_path"] = args.vlm_model
+    if getattr(args, "vlm_device", None) is not None:
+        overrides["device"] = args.vlm_device
+    if getattr(args, "vlm_min_confidence", None) is not None:
+        overrides["min_confidence"] = args.vlm_min_confidence
+    if getattr(args, "vlm_timeout_ms", None) is not None:
+        overrides["timeout_ms"] = args.vlm_timeout_ms
+    if not overrides:
+        return None
+    return VLMConfig.from_env(**overrides)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -101,6 +162,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pause (or fail) if the foreground app differs from the recorded anchor app",
     )
+    heal_grp = rep.add_mutually_exclusive_group()
+    heal_grp.add_argument("--self-heal", action="store_true", help="Auto-heal UIA anchors after fallback match (default)")
+    heal_grp.add_argument("--no-self-heal", action="store_true", help="Disable locator self-healing")
+    rep.add_argument("--vars", action="append", default=[], metavar="KEY=VALUE", help="Initial variable (repeatable)")
+    rep.add_argument("--data-file", default="", help="Optional CSV or XLSX file loaded into variable 'rows'")
+    rep.add_argument("--sheet", default="", help="Excel sheet name for --data-file")
+    rep.add_argument("--row-range", default="", help="Optional 1-based inclusive row range, e.g. 2-10")
+    rep.add_argument("--max-iterations", type=int, default=None, help="Global cap for loop iterations")
+    _add_vlm_args(rep)
+    _add_headless_args(rep)
 
     res = sub.add_parser("resume", help="Resume from the last automatic pause")
     res.add_argument("--dry-run", action="store_true", help="Resume in dry-run mode (plan only, no input)")
@@ -117,6 +188,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pause (or fail) if the foreground app differs from the recorded anchor app",
     )
+    res_heal = res.add_mutually_exclusive_group()
+    res_heal.add_argument("--self-heal", action="store_true", help="Enable locator self-healing")
+    res_heal.add_argument("--no-self-heal", action="store_true", help="Disable locator self-healing")
+    _add_vlm_args(res)
+    _add_headless_args(res)
 
     gui = sub.add_parser("gui", help="Open the drag-and-drop macro manager GUI")
     gui.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
@@ -149,6 +225,27 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Enable foreground app context verification in the generated script",
     )
+    exp_script.add_argument("--no-self-heal", action="store_true", help="Disable locator self-healing in script")
+    exp_script.add_argument("--vlm", action="store_true", help="Enable offline VLM fallback in script")
+    _add_headless_args(exp_script)
+
+    exp_exe = sub.add_parser("export-exe", help="Bundle one macro into a standalone console EXE (requires PyInstaller)")
+    exp_exe.add_argument("name", help="Macro name or id")
+    exp_exe.add_argument("path", help="Destination .exe file")
+    exp_exe.add_argument("--on-ui-change", choices=("relocate", "pause", "fail"), default="relocate")
+    exp_exe.add_argument("--no-adapt", action="store_true")
+    exp_exe.add_argument("--paste-text", action="store_true")
+    exp_exe.add_argument("--strict-window", action="store_true")
+    exp_exe.add_argument("--no-self-heal", action="store_true")
+    exp_exe.add_argument("--vlm", action="store_true")
+
+    sched = sub.add_parser("export-schedule", help="Write Windows Task Scheduler XML and wrapper scripts")
+    sched.add_argument("name", help="Macro name or id")
+    sched.add_argument("output_dir", help="Directory for .cmd, .ps1, and .xml outputs")
+    sched.add_argument("--exe", default="UIAAnchorCLI.exe", help="Executable path for scheduled command")
+    sched.add_argument("--start-time", default="08:00", help="Daily start time HH:MM (default: 08:00)")
+    sched.add_argument("--schedule", default="DAILY", help="schtasks schedule type (default: DAILY)")
+    sched.add_argument("--extra-args", default="", help="Extra CLI arguments appended after --headless")
 
     imp = sub.add_parser("import", help="Import macros from a JSON file")
     imp.add_argument("path", help="Source file")
@@ -192,6 +289,14 @@ def _cmd_record(args: argparse.Namespace, store: MacroStore) -> int:
     safe["macro_id"] = (summary.get("macro") or {}).get("macro_id", "")
     _print_json(safe)
     return 0 if summary.get("steps") else 1
+
+
+def _finalize_replay_output(payload: dict[str, Any], args: argparse.Namespace) -> None:
+    if getattr(args, "log_file", None):
+        write_jsonl_log(args.log_file, payload)
+    if getattr(args, "json_output", None):
+        write_json_output(args.json_output, payload)
+    _print_json(payload, quiet=bool(getattr(args, "quiet", False)))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -272,18 +377,45 @@ def main(argv: list[str] | None = None) -> int:
                 adapt=not args.no_adapt,
                 paste_text=bool(args.paste_text),
                 strict_window=bool(args.strict_window),
+                self_heal=not args.no_self_heal,
+                vlm_fallback=bool(args.vlm),
             )
             target = Path(args.path).expanduser()
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(script, encoding="utf-8")
-            _print_json(
-                {
-                    "ok": True,
-                    "path": str(target),
-                    "macro_id": macro.macro_id,
-                    "macro_name": macro.name,
-                }
+            out_payload = {
+                "ok": True,
+                "path": str(target),
+                "macro_id": macro.macro_id,
+                "macro_name": macro.name,
+            }
+            _finalize_replay_output(out_payload, args)
+            return 0
+        if args.command == "export-exe":
+            macro = store.require(args.name)
+            res = export_standalone_exe(
+                macro,
+                args.path,
+                on_ui_change=args.on_ui_change,
+                adapt=not args.no_adapt,
+                paste_text=bool(args.paste_text),
+                strict_window=bool(args.strict_window),
+                self_heal=not args.no_self_heal,
+                vlm_fallback=bool(args.vlm),
             )
+            _print_json(res)
+            return 0 if res.get("ok") else 1
+        if args.command == "export-schedule":
+            macro = store.require(args.name)
+            bundle = write_scheduler_bundle(
+                args.output_dir,
+                macro.name,
+                executable_path=args.exe,
+                start_time=args.start_time,
+                schedule=args.schedule,
+                extra_args=args.extra_args,
+            )
+            _print_json(bundle)
             return 0
         if args.command == "import":
             imported = store.import_from(args.path, overwrite=args.overwrite)
@@ -291,31 +423,63 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "replay":
             macro = store.require(args.name)
-            replayer = MacroReplayer(
-                store=store,
-                ocr_fallback=not args.no_ocr,
-                image_fallback=not args.no_image,
-            )
-            result = replayer.replay(
-                macro,
-                on_ui_change=args.on_ui_change,
-                drift_pause_threshold_px=args.drift_px,
-                speed=args.speed,
-                start_from_step=args.start_step,
-                verify_post_actions=not args.no_verify,
-                dry_run=bool(args.dry_run),
-                adapt=bool(args.adapt),
-                paste_text=bool(args.paste_text),
-                strict_window=bool(args.strict_window),
-            )
-            _print_json(result.to_dict())
+            vlm_cfg = _build_vlm_config(args)
+            variables = parse_cli_vars(args.vars)
+            self_heal = not bool(args.no_self_heal)
+            replayer_kwargs: dict[str, Any] = {
+                "store": store,
+                "ocr_fallback": not args.no_ocr,
+                "image_fallback": not args.no_image,
+            }
+            if vlm_cfg is not None:
+                replayer_kwargs["vlm_fallback"] = bool(vlm_cfg.enabled)
+                replayer_kwargs["vlm_config"] = vlm_cfg
+            replay_kwargs: dict[str, Any] = {
+                "on_ui_change": args.on_ui_change,
+                "drift_pause_threshold_px": args.drift_px,
+                "speed": args.speed,
+                "start_from_step": args.start_step,
+                "verify_post_actions": not args.no_verify,
+                "dry_run": bool(args.dry_run),
+                "adapt": bool(args.adapt),
+                "paste_text": bool(args.paste_text),
+                "strict_window": bool(args.strict_window),
+            }
+            if not self_heal:
+                replay_kwargs["self_heal"] = False
+            if vlm_cfg is not None:
+                replay_kwargs["vlm_fallback"] = bool(vlm_cfg.enabled)
+            if variables:
+                replay_kwargs["variables"] = variables
+            if args.data_file:
+                replay_kwargs["data_file"] = args.data_file
+            if args.sheet:
+                replay_kwargs["data_sheet"] = args.sheet
+            if args.row_range:
+                replay_kwargs["row_range"] = args.row_range
+            if args.max_iterations is not None:
+                replay_kwargs["max_iterations"] = args.max_iterations
+
+            lock = StoreExecutionLock(store.path) if (args.headless and not args.no_lock) else None
+            if lock is not None:
+                with lock:
+                    replayer = MacroReplayer(**replayer_kwargs)
+                    result = replayer.replay(macro, **replay_kwargs)
+            else:
+                replayer = MacroReplayer(**replayer_kwargs)
+                result = replayer.replay(macro, **replay_kwargs)
+            _finalize_replay_output(result.to_dict(), args)
             return 0 if result.ok else (2 if result.status == "paused" else 1)
         if args.command == "resume":
-            replayer = MacroReplayer(
-                store=store,
-                ocr_fallback=not args.no_ocr,
-                image_fallback=not args.no_image,
-            )
+            vlm_cfg = _build_vlm_config(args)
+            replayer_kwargs = {
+                "store": store,
+                "ocr_fallback": not args.no_ocr,
+                "image_fallback": not args.no_image,
+            }
+            if vlm_cfg is not None:
+                replayer_kwargs["vlm_fallback"] = bool(vlm_cfg.enabled)
+                replayer_kwargs["vlm_config"] = vlm_cfg
             overrides: dict[str, Any] = {}
             if getattr(args, "dry_run", False):
                 overrides["dry_run"] = True
@@ -325,10 +489,23 @@ def main(argv: list[str] | None = None) -> int:
                 overrides["paste_text"] = True
             if getattr(args, "strict_window", False):
                 overrides["strict_window"] = True
-            result = replayer.resume_paused_replay(**overrides)
-            _print_json(result.to_dict())
+            if getattr(args, "no_self_heal", False):
+                overrides["self_heal"] = False
+            elif getattr(args, "self_heal", False):
+                overrides["self_heal"] = True
+            if vlm_cfg is not None:
+                overrides["vlm_fallback"] = bool(vlm_cfg.enabled)
+            lock = StoreExecutionLock(store.path) if (args.headless and not args.no_lock) else None
+            if lock is not None:
+                with lock:
+                    replayer = MacroReplayer(**replayer_kwargs)
+                    result = replayer.resume_paused_replay(**overrides)
+            else:
+                replayer = MacroReplayer(**replayer_kwargs)
+                result = replayer.resume_paused_replay(**overrides)
+            _finalize_replay_output(result.to_dict(), args)
             return 0 if result.ok else (2 if result.status == "paused" else 1)
-    except StoreError as exc:
+    except (StoreError, StoreLockedError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
     except Exception as exc:

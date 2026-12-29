@@ -16,7 +16,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no AI service integration, no API keys, no telemetry, and makes no network calls.
 
-**Version:** 0.6.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.7.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ### Download for non-developers
 
@@ -99,6 +99,10 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 - **Adaptive anchors (v0.5):** `adapt=True` / `--adapt` writes successful relocated target metadata (UIA bbox + identity, OCR bbox, or image-template bbox) back into the macro store and logs `anchor_adapted`, so later replays stay accurate after UI layout changes.
 - **OCR fallback during replay (v0.3):** if the UIA target cannot be found and the anchor has `ocr_text`, searches the screen with offline Windows OCR and relocates the target to the matched text bounding box (logged as `ocr_fallback_used`).
 - **Image-template fallback during replay (v0.4):** if UIA and OCR both fail and the anchor has `image_template`, performs local FFT normalized cross-correlation (`numpy`) on a screenshot region around the recorded location, then clicks the matched template position using the recorded offset (logged as `image_fallback_used`).
+- **Offline Local VLM fallback (v0.7, opt-in):** `--vlm` enables a final offline vision-language tier (`omniparser`, `florence2`, `qwen_vl`/`llama_cpp`, `onnx`) using local model files only (no URLs, no API keys, no network calls, sensitive UI regions masked in memory), matching natural-language `target_description` / `anchor.semantic_target` strings and logging `vlm_fallback_used`.
+- **Self-healing locators (v0.7):** when UIA misses but OCR, image-template, or local VLM finds the control, UIAAnchor probes UIA at the matched point and safely updates the anchor (`anchor_self_healed`) when role compatibility, polarity, container size, and confidence checks pass; subsequent replays hit the UIA fast path directly. Toggle with `--self-heal` / `--no-self-heal`.
+- **Data-driven control flow (v0.7, schema v2):** supports nested `If` / `Else If` / `Else`, `Loop` (`count`, `while`, `until`, `for_each_row` with mandatory `max_iterations`), `break`/`continue`, safe `${var}` / `${row.col}` / `${row[0]}` template substitution (no `eval`), CSV (`utf-8-sig`) and optional `.xlsx` (`[excel]` extra) table actions, and serializable pause/resume cursor checkpoints inside loops.
+- **Headless runner & Task Scheduler (v0.7):** `uia_anchor.engine`, `uia_anchor.cli`, and `uia_anchor.headless` import zero `tkinter`. Replay supports `--headless`, `--quiet`, `--log-file`, `--json-output`, per-store run lockfiles, `export-exe` (when PyInstaller is installed), and `export-schedule` (`.cmd`, `.ps1`, and Windows Task Scheduler `.xml`).
 - Never replays steps marked sensitive or linked to password fields.
 
 ### Tooling and GUI
@@ -229,12 +233,17 @@ cd UIAAnchor
 pip install -e .
 ```
 
-Optional offline fallbacks:
+Optional offline fallbacks and extras:
 
 ```bash
-pip install -e ".[ocr]"    # OCR text fallback (Windows OCR)
-pip install -e ".[image]"  # image-template fallback (Pillow + numpy)
-pip install -e ".[vision]" # both fallbacks
+pip install -e ".[ocr]"              # OCR text fallback (Windows OCR)
+pip install -e ".[image]"            # image-template fallback (Pillow + numpy)
+pip install -e ".[vision]"           # both OCR + image fallbacks
+pip install -e ".[excel]"            # .xlsx table support (openpyxl)
+pip install -e ".[vlm-onnx]"         # local ONNX / OmniParser detector runtime
+pip install -e ".[vlm-gguf]"         # local quantized Qwen-VL via llama-cpp-python
+pip install -e ".[vlm-transformers]" # local Florence-2 directory via transformers + torch
+pip install -e ".[packaging]"        # PyInstaller for export-exe / dual exe builds
 ```
 
 Optional development dependencies:
@@ -270,7 +279,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.6.0
+uia-anchor 0.7.0
 ```
 
 ---
@@ -450,7 +459,36 @@ All inspect operations are read-only. Non-toggle values are masked in summaries.
 
 ### `export-script NAME PATH`
 
-Exports one macro as a standalone Python replay script embedding the macro JSON, `on_ui_change` policy, and `adapt` flag. Options: `--on-ui-change relocate|pause|fail` (default `relocate`), `--no-adapt`, `--paste-text`, `--strict-window`.
+Exports one macro as a standalone Python replay script embedding the macro JSON, `on_ui_change` policy, and `adapt` flag. Options: `--on-ui-change relocate|pause|fail` (default `relocate`), `--no-adapt`, `--paste-text`, `--strict-window`, `--no-self-heal`, `--vlm`, plus headless output options.
+
+### `export-exe NAME PATH`
+
+Bundles one macro into a standalone console executable without Tkinter (requires the optional `[packaging]` extra / PyInstaller).
+
+### `export-schedule NAME OUTPUT_DIR`
+
+Writes `run_<name>.cmd`, `run_<name>.ps1`, and `schedule_<name>.xml` for Windows Task Scheduler, printing the ready-to-run `schtasks /Create ...` command. Options: `--exe`, `--start-time`, `--schedule`, `--extra-args`. Always configure Task Scheduler with the same integrity/elevation level as the target application.
+
+### Offline VLM, data-driven, and headless flags (`replay` / `resume`)
+
+| Option | Description |
+|--------|-------------|
+| `--vlm` / `--no-vlm` | Opt-in offline local VLM fallback (default: off) |
+| `--vlm-backend` | `auto`, `omniparser`, `florence2`, `qwen_vl`, `llama_cpp`, or `onnx` |
+| `--vlm-model PATH` | Local filesystem path to weights (URLs are rejected) |
+| `--vlm-device` | `auto`, `cpu`, `cuda`, or `dml` |
+| `--vlm-min-confidence` | Minimum VLM confidence (`0.0`–`1.0`, default `0.55`) |
+| `--vlm-timeout-ms` | Timeout for local VLM inference in ms (default `8000`) |
+| `--self-heal` / `--no-self-heal` | Auto-heal UIA anchor after fallback match (default: on) |
+| `--vars KEY=VALUE` | Initial variable for `${...}` templates (repeatable) |
+| `--data-file PATH` | Load CSV or XLSX file into variable `rows` |
+| `--sheet NAME` | Excel worksheet name for `--data-file` |
+| `--row-range RANGE` | 1-based inclusive row range, e.g. `2-10` |
+| `--max-iterations N` | Global safety cap for loop iterations |
+| `--headless`, `--quiet` | Run headless without GUI state and suppress stdout |
+| `--log-file PATH` | Append structured JSONL replay record |
+| `--json-output PATH` | Write final replay result JSON atomically |
+| `--no-lock` | Skip per-store `.run.lock` file acquisition |
 
 Reads the persisted paused state next to the store. Exits `2` if paused again.
 

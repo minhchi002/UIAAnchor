@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 — 2026-12-29
+
+### Added
+- **Offline Local VLM Fallback (`vlm_backend.py`):** opt-in (`--vlm`, default off) 4th fallback tier after UIA → OCR → image template. Supports local-only adapters (`omniparser`, `florence2`, `qwen_vl`/`llama_cpp`, `onnx`) via optional extras (`[vlm]`, `[vlm-onnx]`, `[vlm-gguf]`, `[vlm-transformers]`), local SHA-256 checksum verification, URL rejection, in-memory masking of sensitive UI regions, timeout cleanup, and natural-language `target_description` / `anchor.semantic_target`.
+- **Data-Driven Control Flow Engine (schema v2):** `variables.py`, `data_table.py`, `conditions.py`, and `engine.py` add `If`/`Else If`/`Else`, `Loop` (`count`, `while`, `until`, `for_each_row` with mandatory `max_iterations`), `break`/`continue`, safe `${var}` / `${row.col}` / `${row[0]}` interpolation (no `eval`), CSV (`utf-8-sig`) and optional `.xlsx` (`[excel]` extra) table actions, automatic v1→v2 schema migration, and serializable pause/resume cursor checkpoints inside loops.
+- **Self-Healing Locators (`self_heal.py`):** after a successful OCR/image/VLM fallback match, re-probes UIA at the resolved point and safely persists updated UIA anchors (`anchor_self_healed`) when role compatibility, polarity, container-size, and confidence gates pass; `--self-heal` / `--no-self-heal`.
+- **Headless Architecture & Task Scheduler (`headless.py`):** `engine`, `cli`, and `headless` never import `tkinter`. Added `--headless`, `--quiet`, `--log-file`, `--json-output`, per-store `.run.lock` with dead-PID recovery, `export-exe` (optional PyInstaller), `export-schedule` (`.cmd`/`.ps1`/`.xml`), dual `UIAAnchor.exe` + `UIAAnchorCLI.exe` build script (`packaging/build_exe.ps1`), `packaging/headless_entry.py`, and `docs/task_scheduler_sample.xml`.
+- GUI block controls (`+ If/Else`, `+ Loop`, `+ Data/Var`), indented nested view in `gui_logic.py`, `Self-heal` / `Local VLM` checkboxes, and `samples/data-driven-csv-demo.json` + `samples/customers-sample.csv`.
+
 ## Unreleased
 
 ### Added
