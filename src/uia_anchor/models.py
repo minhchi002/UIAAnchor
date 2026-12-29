@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import time
@@ -198,6 +200,10 @@ def migrate_macro_data(raw: dict[str, Any] | None) -> dict[str, Any]:
                 anchor_copy.setdefault("window_bbox", {"x": 0, "y": 0, "width": 0, "height": 0})
                 anchor_copy.setdefault("semantic_target", "")
                 anchor_copy.setdefault("vlm_bbox", {"x": 0, "y": 0, "width": 0, "height": 0})
+                anchor_copy.setdefault("container_name", "")
+                anchor_copy.setdefault("container_role", "")
+                anchor_copy.setdefault("container_automation_id", "")
+                anchor_copy.setdefault("safe_click_rel", [])
                 step_copy["anchor"] = anchor_copy
             step_copy.setdefault("clear_first", False)
             step_copy.setdefault("target_description", "")
@@ -264,6 +270,9 @@ class UIElement:
     app_name: str = ""
     window_title: str = ""
     source: str = "uia"
+    container_name: str = ""
+    container_role: str = ""
+    container_automation_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -281,6 +290,9 @@ class UIElement:
             "app_name": self.app_name,
             "window_title": self.window_title,
             "source": self.source,
+            "container_name": self.container_name,
+            "container_role": self.container_role,
+            "container_automation_id": self.container_automation_id,
         }
 
     @classmethod
@@ -301,6 +313,9 @@ class UIElement:
             app_name=str(raw.get("app_name") or ""),
             window_title=str(raw.get("window_title") or ""),
             source=str(raw.get("source") or "uia"),
+            container_name=str(raw.get("container_name") or "")[:160],
+            container_role=str(raw.get("container_role") or "")[:48],
+            container_automation_id=str(raw.get("container_automation_id") or "")[:120],
         )
 
 
@@ -330,6 +345,10 @@ class UIAElementAnchor:
     window_bbox: BBox = field(default_factory=BBox)
     semantic_target: str = ""
     vlm_bbox: BBox = field(default_factory=BBox)
+    container_name: str = ""
+    container_role: str = ""
+    container_automation_id: str = ""
+    safe_click_rel: list[float] = field(default_factory=list)
     heal_count: int = 0
     last_heal_source: str = ""
 
@@ -350,7 +369,14 @@ class UIAElementAnchor:
         window_bbox: BBox | None = None,
         semantic_target: str = "",
         vlm_bbox: BBox | None = None,
+        container_name: str | None = None,
+        container_role: str | None = None,
+        container_automation_id: str | None = None,
+        safe_click_rel: list[float] | None = None,
     ) -> UIAElementAnchor:
+        c_name = element.container_name if container_name is None else container_name
+        c_role = element.container_role if container_role is None else container_role
+        c_aid = element.container_automation_id if container_automation_id is None else container_automation_id
         return cls(
             name=(element.name or "").strip()[:160],
             role=(element.role or "").strip().casefold()[:48],
@@ -374,6 +400,10 @@ class UIAElementAnchor:
             window_bbox=BBox.from_dict(window_bbox.to_dict()) if window_bbox is not None else BBox(),
             semantic_target=(semantic_target or "").strip()[:240],
             vlm_bbox=BBox.from_dict(vlm_bbox.to_dict()) if vlm_bbox is not None else BBox(),
+            container_name=(c_name or "").strip()[:160],
+            container_role=(c_role or "").strip().casefold()[:48],
+            container_automation_id=(c_aid or "").strip()[:120],
+            safe_click_rel=_parse_click_rel(safe_click_rel),
         )
 
     @property
@@ -404,6 +434,10 @@ class UIAElementAnchor:
             "window_bbox": self.window_bbox.to_dict(),
             "semantic_target": self.semantic_target,
             "vlm_bbox": self.vlm_bbox.to_dict(),
+            "container_name": self.container_name,
+            "container_role": self.container_role,
+            "container_automation_id": self.container_automation_id,
+            "safe_click_rel": list(self.safe_click_rel),
             "heal_count": int(self.heal_count),
             "last_heal_source": self.last_heal_source,
         }
@@ -442,6 +476,10 @@ class UIAElementAnchor:
             window_bbox=BBox.from_dict(raw.get("window_bbox") if isinstance(raw.get("window_bbox"), dict) else {}),
             semantic_target=str(raw.get("semantic_target") or "")[:240],
             vlm_bbox=BBox.from_dict(raw.get("vlm_bbox") if isinstance(raw.get("vlm_bbox"), dict) else {}),
+            container_name=str(raw.get("container_name") or "")[:160],
+            container_role=str(raw.get("container_role") or "")[:48],
+            container_automation_id=str(raw.get("container_automation_id") or "")[:120],
+            safe_click_rel=_parse_click_rel(raw.get("safe_click_rel")),
             heal_count=max(0, _int_field(raw, "heal_count", 0)),
             last_heal_source=str(raw.get("last_heal_source") or "")[:32],
         )
@@ -784,3 +822,20 @@ class ReplayResult:
             "dry_run": self.dry_run,
             "log": list(self.log),
         }
+
+
+def compute_step_fingerprint(step: MacroStep) -> str:
+    """Return a deterministic 16-hex SHA-256 fingerprint for a single MacroStep."""
+    raw = json.dumps(step.to_dict(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_macro_revision(macro: UserMacro) -> str:
+    """Return a deterministic 16-hex SHA-256 revision hash ignoring timestamps."""
+    payload = {
+        "name": macro.name,
+        "description": macro.description,
+        "steps": [step.to_dict() for step in macro.steps],
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]

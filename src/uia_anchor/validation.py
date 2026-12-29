@@ -40,6 +40,15 @@ def _validate_step(step: MacroStep, label: str, *, in_loop: bool, issues: list[s
                 bad_rel = True
         if bad_rel:
             issues.append(f"{label}: anchor click_rel must contain two ratios in [0.0, 1.0]")
+    if step.anchor is not None and step.anchor.safe_click_rel:
+        bad_safe = len(step.anchor.safe_click_rel) != 2
+        if not bad_safe:
+            try:
+                bad_safe = any(not (0.0 <= float(v) <= 1.0) for v in step.anchor.safe_click_rel)
+            except (TypeError, ValueError):
+                bad_safe = True
+        if bad_safe:
+            issues.append(f"{label}: anchor safe_click_rel must contain two ratios in [0.0, 1.0]")
     if int(step.wait_before_ms) < 0:
         issues.append(f"{label}: wait_before_ms must be >= 0")
     if int(step.post_delay_ms) < 0:

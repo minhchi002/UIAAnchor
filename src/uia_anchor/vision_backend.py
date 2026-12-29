@@ -31,9 +31,10 @@ class TemplateCapture:
 class ImageMatch:
     bbox: BBox = field(default_factory=BBox)
     score: float = 0.0
+    scale: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
-        return {"bbox": self.bbox.to_dict(), "score": round(self.score, 4)}
+        return {"bbox": self.bbox.to_dict(), "score": round(self.score, 4), "scale": round(float(self.scale), 3)}
 
 
 class VisualBackend(Protocol):
@@ -54,6 +55,7 @@ class VisualBackend(Protocol):
         prefer_point: tuple[int, int] | None = None,
         search_radius: int = 600,
         min_score: float = 0.82,
+        multiscale: bool = True,
     ) -> ImageMatch | None: ...
 
 
@@ -176,6 +178,75 @@ def match_arrays(
     return int(x_idx), int(y_idx), min(1.0, max(-1.0, best))
 
 
+def _resize_gray_array(arr: Any, new_w: int, new_h: int) -> Any:
+    import numpy as np  # type: ignore
+
+    data = np.asarray(arr, dtype=np.float32)
+    try:
+        from PIL import Image  # type: ignore
+
+        resample = getattr(Image, "Resampling", Image).BILINEAR
+        resized = Image.fromarray(np.clip(data, 0.0, 255.0).astype(np.uint8), mode="L").resize(
+            (int(new_w), int(new_h)),
+            resample=resample,
+        )
+        return np.asarray(resized, dtype=np.float32)
+    except Exception:
+        old_h, old_w = data.shape
+        ys = np.linspace(0, max(0, old_h - 1), int(new_h))
+        xs = np.linspace(0, max(0, old_w - 1), int(new_w))
+        y0 = np.floor(ys).astype(int)
+        x0 = np.floor(xs).astype(int)
+        y1 = np.minimum(y0 + 1, old_h - 1)
+        x1 = np.minimum(x0 + 1, old_w - 1)
+        wy = (ys - y0)[:, None]
+        wx = (xs - x0)[None, :]
+        top = data[y0[:, None], x0[None, :]] * (1.0 - wx) + data[y0[:, None], x1[None, :]] * wx
+        bot = data[y1[:, None], x0[None, :]] * (1.0 - wx) + data[y1[:, None], x1[None, :]] * wx
+        return (top * (1.0 - wy) + bot * wy).astype(np.float32)
+
+
+def match_arrays_multiscale(
+    image_gray: Any,
+    template_gray: Any,
+    *,
+    min_score: float = 0.82,
+    scales: tuple[float, ...] = (1.0, 0.8, 1.25, 0.67, 1.5),
+) -> tuple[int, int, float, int, int, float] | None:
+    """Fast-path 1.0x FFT match, falling back across DPI-change scales only on miss."""
+    try:
+        import numpy as np  # type: ignore
+    except Exception as exc:
+        raise ImageUnavailable("numpy is not installed") from exc
+
+    image = np.asarray(image_gray, dtype=np.float32)
+    template = np.asarray(template_gray, dtype=np.float32)
+    if image.ndim != 2 or template.ndim != 2:
+        return None
+    h, w = image.shape
+    th, tw = template.shape
+    if 1.0 in scales:
+        direct = match_arrays(image, template, min_score=min_score)
+        if direct is not None:
+            return direct[0], direct[1], direct[2], int(tw), int(th), 1.0
+    best: tuple[int, int, float, int, int, float] | None = None
+    for sc in scales:
+        scale = float(sc)
+        if abs(scale - 1.0) < 1e-3 or scale <= 0.0:
+            continue
+        sw = int(round(tw * scale))
+        sh = int(round(th * scale))
+        if sw < 6 or sh < 6 or sw > w or sh > h:
+            continue
+        resized = _resize_gray_array(template, sw, sh)
+        found = match_arrays(image, resized, min_score=min_score)
+        if found is None:
+            continue
+        if best is None or found[2] > best[2]:
+            best = (found[0], found[1], found[2], sw, sh, scale)
+    return best
+
+
 class NumpyTemplateBackend:
     """Offline template capture/matching using Pillow ImageGrab and numpy FFT NCC."""
 
@@ -267,6 +338,7 @@ class NumpyTemplateBackend:
         prefer_point: tuple[int, int] | None = None,
         search_radius: int = 600,
         min_score: float = 0.82,
+        multiscale: bool = True,
     ) -> ImageMatch | None:
         if not (template_b64 or "").strip():
             return None
@@ -304,6 +376,16 @@ class NumpyTemplateBackend:
             screen = np.asarray(screen_image, dtype=np.float32)
         except Exception:
             return None
+        if multiscale:
+            found_ms = match_arrays_multiscale(screen, template, min_score=min_score)
+            if found_ms is None:
+                return None
+            x_idx, y_idx, score, mw, mh, best_scale = found_ms
+            return ImageMatch(
+                bbox=BBox(capture_region.x + x_idx, capture_region.y + y_idx, mw, mh),
+                score=score,
+                scale=best_scale,
+            )
         found = match_arrays(screen, template, min_score=min_score)
         if found is None:
             return None
@@ -311,6 +393,7 @@ class NumpyTemplateBackend:
         return ImageMatch(
             bbox=BBox(capture_region.x + x_idx, capture_region.y + y_idx, tw, th),
             score=score,
+            scale=1.0,
         )
 
 

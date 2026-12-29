@@ -16,7 +16,7 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 > This is an independent, local-only project. It has no cloud AI service integration, no API keys, no telemetry, and makes no network calls. The optional local VLM fallback runs offline with local model files only.
 
-**Version:** 0.8.1 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
+**Version:** 0.9.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
 ### Download for non-developers
 
@@ -107,6 +107,11 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 - **Hover-to-reveal & idempotent toggles (v0.8):** `move` action support with automatic hover-reveal `move` synthesis while recording, and `--idempotent-toggles` to skip toggle clicks whose state already matches `post_condition.expected_toggle_after`.
 - **Cross-role blocker guard & 2D FFT aperture (v0.8):** 21-point safe interior click grid dodges child buttons overlapping large controls, pauses with `blocked_by_child_control` when fully covered, and rejects 1D stripe/flat image templates.
 - **Secret redaction & checkpoint quarantine (v0.8):** accidental tokens/passwords typed into normal fields are redacted before saving (`redact_secrets=True`), and corrupt `.paused.json` checkpoints are quarantined (`corrupt_paused_state`).
+- **Container-disambiguated anchors & ambiguity guard (v0.9):** captures enclosing named group/dialog context (`container_name`, `container_role`, `container_automation_id`, including Win32 `BS_GROUPBOX` controls) so identical controls like two `"Save"` buttons in separate groups stay distinct; `--strict-ambiguity` pauses instead of guessing when two live controls tie closely.
+- **All-lane pre-click verification & intentional-child guard (v0.9):** live point verification runs across UIA, OCR, image-template, VLM, and coordinate clicks — preserving intentional clicks on child icons (`×`, `⋮`, `Emoji`), dodging unintended covering icons while learning `anchor.safe_click_rel`, blocking unexpected password/sensitive hits (`unexpected_sensitive_target`), preserving negative multi-monitor coordinates, and tripping `ClickCircuitBreaker` after repeated loop failures.
+- **Diacritic-safe Vietnamese/multilingual OCR & idempotent typing (v0.9):** keeps ASCII `en-US` OCR matching tolerant while rejecting conflicting diacritics (e.g. `"Bản nháp"` vs `"Bàn nhập"`), validates nested editable child focus inside input wrappers, and adds `--idempotent-typing` to skip re-typing already-present text.
+- **Read-only rehearsal & target explanation (v0.9):** `uia-anchor rehearse NAME` and `uia-anchor explain NAME --step N` (plus GUI **Rehearse** / **Explain Step** buttons) verify every step against live UIA with score breakdowns and runner-up margins without sending input or clearing `.paused.json` checkpoints.
+- **Macro revision snapshots, diff, rollback & crash-safe resume (v0.9):** `MacroStore` keeps content-hashed, secret-redacted revisions (`.versions.json`) with `uia-anchor versions`, `diff`, and `rollback` (plus GUI **Versions** button), rejects stale resumes when a macro changed after pausing (`macro_modified_since_pause`), and persists `phase="dispatched"` checkpoints to avoid duplicate clicks after mid-action interruptions.
 - Never replays steps marked sensitive or linked to password fields.
 
 ### Tooling and GUI
@@ -217,16 +222,16 @@ next step / completed
 
 ### From a Release wheel (no Git required)
 
-Download `uia_anchor-0.8.1-py3-none-any.whl` from the GitHub Release and run:
+Download `uia_anchor-0.9.0-py3-none-any.whl` from the GitHub Release and run:
 
 ```bash
-pip install path\to\uia_anchor-0.8.1-py3-none-any.whl
+pip install path\to\uia_anchor-0.9.0-py3-none-any.whl
 ```
 
 For OCR and image-template fallbacks on Windows, also install the extras:
 
 ```bash
-pip install "uia_anchor-0.8.1-py3-none-any.whl[vision]"
+pip install "uia_anchor-0.9.0-py3-none-any.whl[vision]"
 ```
 
 ### From source
@@ -283,7 +288,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.8.1
+uia-anchor 0.9.0
 ```
 
 ---
@@ -494,9 +499,26 @@ Writes `run_<name>.cmd`, `run_<name>.ps1`, and `schedule_<name>.xml` for Windows
 | `--json-output PATH` | Write final replay result JSON atomically |
 | `--no-lock` | Skip per-store `.run.lock` file acquisition |
 | `--idempotent-toggles` | Skip toggle clicks already matching `expected_toggle_after` (logs `already_satisfied`) |
+| `--idempotent-typing` | Skip typing when the target input already contains the exact text |
+| `--strict-ambiguity` | Pause/fail with `ambiguous_target` when two live controls tie closely on score |
+| `--allow-modified` | (`resume` only) Allow resuming even if the macro changed after pausing |
+| `--retry-inflight` | (`resume` only) Force retrying a step interrupted mid-dispatch with unknown result |
 | `--check-obstruction` | Pause/fail with `window_obstructed` when a foreign top-level window covers the click point |
 
 Reads the persisted paused state next to the store. Exits `2` if paused again.
+
+### `rehearse NAME` and `explain NAME`
+
+Read-only pre-flight checks against live UIA (never creates an input driver and never clears `.paused.json`):
+
+- `rehearse NAME [--drift-px N] [--strict-window] [--idempotent-toggles] [--idempotent-typing] [--no-obstruction] [--vars KEY=VALUE] [--data-file PATH] [--sheet NAME] [--row-range RANGE]`
+- `explain NAME [--step N | --path 2.then[1]] [--drift-px N] [--vars KEY=VALUE] [--data-file PATH] [--sheet NAME] [--row-range RANGE]`
+
+### `versions NAME`, `diff NAME`, and `rollback NAME`
+
+- `versions NAME` lists secret-redacted revision snapshots saved in `.versions.json`.
+- `diff NAME --from V [--to W]` diffs version `V` against version `W` (or current macro when `--to` is omitted).
+- `rollback NAME --version V` snapshots the current macro (`pre_rollback`) and restores revision `V`.
 
 ### `delete NAME`, `export PATH [--name NAME]`, `import PATH [--overwrite]`
 

@@ -10,7 +10,9 @@ from __future__ import annotations
 import ctypes
 import difflib
 import importlib.util
+import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -59,12 +61,30 @@ def _module_available(name: str) -> bool:
         return False
 
 
+def _detect_ocr_languages() -> list[str]:
+    """Best-effort offline query for installed Windows OCR language tags."""
+    if sys.platform != "win32" or not _module_available("winocr"):
+        return []
+    try:
+        from winsdk.windows.media.ocr import OcrEngine  # type: ignore
+
+        return [str(lang.language_tag) for lang in OcrEngine.available_recognizer_languages]
+    except Exception:
+        try:
+            from winrt.windows.media.ocr import OcrEngine  # type: ignore
+
+            return [str(lang.language_tag) for lang in OcrEngine.available_recognizer_languages]
+        except Exception:
+            return []
+
+
 def ocr_info() -> dict[str, Any]:
     """Return availability metadata for the optional offline OCR backend."""
     has_pillow = _module_available("PIL")
     has_winocr = _module_available("winocr")
     is_windows = sys.platform == "win32"
     available = bool(is_windows and has_pillow and has_winocr)
+    languages = _detect_ocr_languages() if available else []
     if not is_windows:
         reason = "OCR fallback is Windows-only"
     elif not has_pillow:
@@ -78,6 +98,8 @@ def ocr_info() -> dict[str, Any]:
         "reason": reason,
         "dependencies": {"PIL": has_pillow, "winocr": has_winocr},
         "backend": "winocr" if available else "",
+        "languages": languages,
+        "native_vietnamese": any(lang.casefold().startswith("vi") for lang in languages),
     }
 
 
@@ -109,27 +131,96 @@ def _distance_to_bbox(px: int, py: int, bbox: BBox) -> float:
     return float((dx * dx + dy * dy) ** 0.5)
 
 
+def has_explicit_diacritics(text: str) -> bool:
+    """Return True when ``text`` contains explicit Vietnamese/Unicode diacritical marks."""
+    raw = text or ""
+    if "đ" in raw or "Đ" in raw:
+        return True
+    return any(unicodedata.combining(ch) for ch in unicodedata.normalize("NFD", raw))
+
+
+def _nfc_fold(text: str) -> str:
+    return unicodedata.normalize("NFC", re.sub(r"\s+", " ", (text or "").casefold()).strip())
+
+
+def _nfc_compact(text: str) -> str:
+    return re.sub(r"[\s\W_]+", "", _nfc_fold(text), flags=re.UNICODE)
+
+
 def score_ocr_text(query: str, candidate: str) -> float:
-    """Score OCR candidate text against the query (accent-insensitive, tolerant of OCR typos)."""
+    """Score OCR text keeping ASCII en-US tolerance while rejecting conflicting diacritics."""
     q = normalize_text(query)
     c = normalize_text(candidate)
     if not q or not c:
         return 0.0
     q_compact = q.replace(" ", "")
     c_compact = c.replace(" ", "")
+    both_accented = has_explicit_diacritics(query) and has_explicit_diacritics(candidate)
     if q == c or q_compact == c_compact:
+        if both_accented:
+            qn, cn = _nfc_compact(query), _nfc_compact(candidate)
+            if qn == cn:
+                return 100.0
+            acc_ratio = difflib.SequenceMatcher(None, qn, cn).ratio()
+            return round(42.0 + 16.0 * acc_ratio, 1)
         return 100.0
     if q in c or c in q:
         shorter = min(len(q_compact), len(c_compact))
         longer = max(len(q_compact), len(c_compact)) or 1
-        return 72.0 + 18.0 * (shorter / longer)
+        base = 72.0 + 18.0 * (shorter / longer)
+        if both_accented:
+            qn_f, cn_f = _nfc_fold(query), _nfc_fold(candidate)
+            if qn_f not in cn_f and cn_f not in qn_f:
+                base -= 24.0
+        return max(0.0, base)
     q_tokens = tokenize(q)
     c_tokens = tokenize(c)
     overlap = 0.0
     if q_tokens and c_tokens:
         overlap = len(q_tokens & c_tokens) / max(1, len(q_tokens))
     ratio = difflib.SequenceMatcher(None, q_compact, c_compact).ratio()
-    return 55.0 * ratio + 25.0 * overlap
+    score = 55.0 * ratio + 25.0 * overlap
+    if both_accented and overlap > 0.0 and _nfc_compact(query) != _nfc_compact(candidate):
+        score = max(0.0, score - 15.0)
+    return score
+
+
+def rank_ocr_candidates(
+    query: str,
+    candidates: list[OCRMatch],
+    *,
+    min_score: float = 62.0,
+    prefer_point: tuple[int, int] | None = None,
+    strict_diacritics: bool = False,
+) -> list[OCRMatch]:
+    """Score, filter, and rank OCR candidates with diacritic-safety tie-breaking."""
+    q_accented = has_explicit_diacritics(query)
+    q_nfc = _nfc_fold(query)
+    ranked: list[OCRMatch] = []
+    for match in candidates:
+        if not match.text:
+            continue
+        if strict_diacritics and q_accented and q_nfc not in _nfc_fold(match.text):
+            continue
+        score = score_ocr_text(query, match.text)
+        if score < float(min_score):
+            continue
+        if prefer_point is not None:
+            dist = _distance_to_bbox(int(prefer_point[0]), int(prefer_point[1]), match.bbox)
+            score -= min(15.0, dist / 120.0)
+        match.score = score
+        ranked.append(match)
+    ranked.sort(
+        key=lambda match: (
+            -round(match.score, 1),
+            0 if (q_accented and q_nfc in _nfc_fold(match.text)) else 1,
+            0 if match.kind == "line" else 1,
+            match.bbox.area,
+            match.bbox.y,
+            match.bbox.x,
+        )
+    )
+    return ranked
 
 
 class WindowsOCRBackend:
@@ -279,30 +370,13 @@ class WindowsOCRBackend:
             candidates = self.recognize(capture_region)
         except Exception:
             return None
-        ranked: list[OCRMatch] = []
-        for match in candidates:
-            if not match.text:
-                continue
-            score = score_ocr_text(query, match.text)
-            if score < float(min_score):
-                continue
-            if prefer_point is not None:
-                dist = _distance_to_bbox(int(prefer_point[0]), int(prefer_point[1]), match.bbox)
-                score -= min(15.0, dist / 120.0)
-            match.score = score
-            ranked.append(match)
-        if not ranked:
-            return None
-        # Prefer line-level matches when scores are close (richer context than a single word).
-        ranked.sort(
-            key=lambda match: (
-                -round(match.score, 1),
-                0 if match.kind == "line" else 1,
-                match.bbox.y,
-                match.bbox.x,
-            )
+        ranked = rank_ocr_candidates(
+            query,
+            candidates,
+            min_score=min_score,
+            prefer_point=prefer_point,
         )
-        return ranked[0]
+        return ranked[0] if ranked else None
 
 
 def get_default_ocr_backend(*, lang: str = "en") -> WindowsOCRBackend | None:

@@ -7,14 +7,17 @@ import time
 from typing import Any
 
 from uia_anchor.models import (
+    _EDITABLE_ROLES,
     TOGGLE_OFF,
     TOGGLE_ON,
+    BBox,
     MacroStep,
     UIAPostCondition,
     UIElement,
+    is_web_root_document,
     normalize_text,
 )
-from uia_anchor.uia_backend import UIABackend, element_pressed_state, resolve_anchor_live
+from uia_anchor.uia_backend import UIABackend, element_pressed_state, normalize_role, resolve_anchor_live
 
 SENSITIVE_WINDOW_RE = re.compile(
     r"(?:incognito|inprivate|private browsing|1password|bitwarden|keepass|lastpass|dashlane|"
@@ -140,6 +143,25 @@ def state_changed(before: UIElement | None, after: UIElement | None) -> bool:
     return False
 
 
+def is_nested_editable_focus(
+    container_bbox: BBox | None,
+    focused: UIElement | None,
+    *,
+    expected_app: str = "",
+) -> bool:
+    """Return True when focus moved to an editable child nested inside a container bbox."""
+    if container_bbox is None or container_bbox.area <= 0:
+        return False
+    if focused is None or not focused.enabled or focused.bbox.area <= 0:
+        return False
+    if normalize_role(focused.role) not in _EDITABLE_ROLES or is_web_root_document(focused):
+        return False
+    if expected_app and focused.app_name and normalize_text(expected_app) != normalize_text(focused.app_name):
+        return False
+    cx, cy = focused.bbox.center
+    return container_bbox.contains(cx, cy, pad=8)
+
+
 def expected_toggle_matches(
     condition: UIAPostCondition,
     current_element: UIElement | None,
@@ -254,8 +276,13 @@ def verify_post_condition(
                         if focus_ok and condition.expected_focus_name:
                             focus_ok = normalize_text(focused.name) == normalize_text(condition.expected_focus_name)
                         if not focus_ok:
-                            last_note = f"focus_mismatch actual={describe_element_state(focused)}"
-                            focus_ok_flag = False
+                            if step.anchor is not None and is_nested_editable_focus(
+                                step.anchor.bbox, focused, expected_app=step.anchor.app_name
+                            ):
+                                focus_ok = True
+                            else:
+                                last_note = f"focus_mismatch actual={describe_element_state(focused)}"
+                                focus_ok_flag = False
                 if focus_ok_flag:
                     expected_title = (condition.expected_window_title or "").strip()
                     if expected_title:

@@ -17,6 +17,8 @@ def macro_to_python_script(
     self_heal: bool = True,
     vlm_fallback: bool = False,
     idempotent_toggles: bool = False,
+    idempotent_typing: bool = False,
+    strict_ambiguity: bool = False,
     check_obstruction: bool = False,
 ) -> str:
     """Generate a self-contained Python script that replays the macro via UIAAnchor."""
@@ -34,6 +36,10 @@ def macro_to_python_script(
         extra_args += "\n        vlm_fallback=True,"
     if idempotent_toggles:
         extra_args += "\n        idempotent_toggles=True,"
+    if idempotent_typing:
+        extra_args += "\n        idempotent_typing=True,"
+    if strict_ambiguity:
+        extra_args += "\n        strict_ambiguity=True,"
     if check_obstruction:
         extra_args += "\n        check_obstruction=True,"
     return f'''#!/usr/bin/env python3

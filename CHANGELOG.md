@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.0 — 2026-12-30
+
+### Added
+- **Container/group context metadata & ambiguity guard (`models.py`, `uia_backend.py`, `replayer.py`):** adds `container_name`, `container_role`, and `container_automation_id` on `UIElement` and `UIAElementAnchor`, Win32 `BS_GROUPBOX` detection, `attach_container_context()`, `score_anchor_breakdown()`, `is_ambiguous_resolution()`, `[GRP:...]` badges in `gui_logic.py`, and opt-in `--strict-ambiguity` to pause instead of guessing between closely tied live controls.
+- **Unified real-time pre-click verifier across all fallback lanes (`pre_click.py`, `replayer.py`):** verifies UIA, OCR, image-template, VLM, and coordinate clicks before execution; distinguishes intentional child-icon clicks (`×`, `⋮`, `Emoji`, `Send`) from unintended overlapping child blockers; learns `anchor.safe_click_rel` when dodging; blocks unexpected password/sensitive hits (`unexpected_sensitive_target`); preserves negative multi-monitor coordinates; and adds `ClickCircuitBreaker` for repeated target failures in loops.
+- **Diacritic-safe Vietnamese/multilingual OCR & nested-container idempotent typing (`ocr_backend.py`, `verify.py`, `replayer.py`):** adds `has_explicit_diacritics()` and `rank_ocr_candidates()`, preserves ASCII `en-US` OCR tolerance (`"Đăng nhập"` ↔ `"dang nhap"`), penalizes conflicting explicit diacritics (`"Bản nháp"` vs `"Bàn nhập"`), reports offline installed OCR languages in `ocr_info()`, recognizes nested editable child focus inside input wrappers (`is_nested_editable_focus()`), and adds opt-in `--idempotent-typing`.
+- **Read-only pre-flight rehearsal & target explanation (`rehearsal.py`, `cli.py`, `gui.py`):** adds `rehearse_macro()` and `explain_step_target()`, CLI `rehearse` and `explain` subcommands, and GUI **Rehearse** / **Explain Step** buttons. Never instantiates an input driver or clears `.paused.json`.
+- **Persistent macro revision history & crash-safe resume (`storage.py`, `models.py`, `replayer.py`, `cli.py`, `gui.py`):** adds deterministic SHA-256 `compute_step_fingerprint()` and `compute_macro_revision()`; atomic secret-redacted `.versions.json` snapshots with `save_version`, `list_versions`, `get_version`, `diff_versions`, and `rollback_version` (plus corrupt-file quarantine); CLI `versions` / `diff` / `rollback` and GUI **Versions** button; per-replayer `_active_run_lock`; `macro_modified_since_pause` guard (`--allow-modified`); and `phase="dispatched"` in-flight interruption checkpoints (`inflight_verified_already_applied` / `uncertain_inflight_step`, `--retry-inflight`).
+
+### Fixed
+- `replay(..., dry_run=True)` no longer clears an existing `.paused.json` checkpoint on start or completion.
+- `strict_ambiguity` and `explain_step_target` now consistently apply `role_ordinal` via `score_candidates_with_ordinals()` so ordinal-disambiguated controls are not flagged as ambiguous.
+- Nested `If`/`Loop` step editing, moving, duplicating, deleting, dragging, and explaining in `gui.py` now operate on hierarchical `StepViewRow.path` tuples instead of raw Listbox indices; CLI `explain` adds `--path` (e.g. `2.then[1]`) and `--vars` / `--data-file` template preview on both `rehearse` and `explain`.
+- Nested `If`/`Loop` mid-action interruptions now preserve `cursor_stack`, `variables`, and sanitized `step_dict`, and advance the nested cursor index rather than skipping past the loop when `inflight_verified_already_applied`.
+- `render_step_for_execution()` now interpolates `anchor.automation_id`, `anchor.window_title`, `anchor.container_name`, and `anchor.container_automation_id`; `conditions.py` supports `container_name` / `container_automation_id` and tightened static validation for empty conditions and `safe_click_rel`.
+- `attempt_self_heal()` and `_adapt_anchor()` now propagate container metadata and clear stale `safe_click_rel` when a target's width/height changes by more than 40%.
+- `vision_backend.py` adds `match_arrays_multiscale()` fallback across Windows DPI scales (`0.8×`, `1.25×`, `0.67×`, `1.5×`) with proportional `image_offset` scaling.
+- `diagnostics.py` surfaces container metadata in `inspect` plus `versions_exists`, `phase`, and `macro_modified_since_pause` in `doctor`; `export-exe` forwards the new `v0.9.0` policy flags.
+
+### Tests
+- Added `tests/test_v090_upgrades.py` covering container disambiguation, ambiguity pausing, `role_ordinal` consistency, nested GUI path helpers & CLI `explain --path`, nested loop in-flight crash recovery, template interpolation in containers/rehearsal, multi-scale DPI image matching, self-heal container sync & stale `safe_click_rel` clearing, validation hardening, `doctor()` diagnostics, all-lane pre-click password/blocker/intentional-child checks, negative multi-monitor coordinates, diacritic-safe Vietnamese OCR ranking, nested-container focus and idempotent typing, read-only `rehearse` / `explain` and `dry_run` checkpoint preservation, macro `versions` / `diff` / `rollback`, and corrupt `.versions.json` recovery.
+- Added `test_live_windows_win32_groupbox_container_disambiguation` in `tests/test_live_windows_real.py` testing real native Win32 `BS_GROUPBOX` container disambiguation on Windows.
+
 ## 0.8.1 — 2026-12-29
 
 ### Fixed

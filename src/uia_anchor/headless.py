@@ -166,6 +166,10 @@ def export_standalone_exe(
     strict_window: bool = False,
     self_heal: bool = True,
     vlm_fallback: bool = False,
+    idempotent_toggles: bool = False,
+    idempotent_typing: bool = False,
+    strict_ambiguity: bool = False,
+    check_obstruction: bool = False,
     runner: Any = None,
 ) -> dict[str, Any]:
     """Bundle one macro into a standalone console executable using PyInstaller when installed."""
@@ -185,6 +189,10 @@ def export_standalone_exe(
         strict_window=strict_window,
         self_heal=self_heal,
         vlm_fallback=vlm_fallback,
+        idempotent_toggles=idempotent_toggles,
+        idempotent_typing=idempotent_typing,
+        strict_ambiguity=strict_ambiguity,
+        check_obstruction=check_obstruction,
     )
     exec_fn = runner or subprocess.run
     with tempfile.TemporaryDirectory(prefix="uia_anchor_exe_") as tmp_dir:

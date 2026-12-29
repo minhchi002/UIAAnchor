@@ -149,6 +149,10 @@ def render_step_for_execution(step: MacroStep, variables: Mapping[str, Any] | No
     if step.anchor is not None:
         anchor_clone = copy.copy(step.anchor)
         anchor_clone.name = render_template(step.anchor.name, variables)
+        anchor_clone.automation_id = render_template(step.anchor.automation_id, variables)
+        anchor_clone.window_title = render_template(step.anchor.window_title, variables)
+        anchor_clone.container_name = render_template(step.anchor.container_name, variables)
+        anchor_clone.container_automation_id = render_template(step.anchor.container_automation_id, variables)
         anchor_clone.ocr_text = render_template(step.anchor.ocr_text, variables)
         anchor_clone.semantic_target = render_template(step.anchor.semantic_target, variables)
         clone.anchor = anchor_clone

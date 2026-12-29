@@ -10,7 +10,7 @@ from typing import Any
 
 from uia_anchor import __version__
 from uia_anchor.data_table import excel_available
-from uia_anchor.models import UIElement
+from uia_anchor.models import UIElement, compute_macro_revision
 from uia_anchor.ocr_backend import ocr_info
 from uia_anchor.storage import MacroStore
 from uia_anchor.uia_backend import UIABackend, WindowsUIABackend
@@ -62,6 +62,9 @@ def _element_summary(element: UIElement | None) -> dict[str, Any] | None:
         "value": "pressed=on" if element.value == "pressed=on" else ("pressed=off" if element.value == "pressed=off" else ""),
         "app_name": element.app_name,
         "window_title": element.window_title,
+        "container_name": element.container_name,
+        "container_role": element.container_role,
+        "container_automation_id": element.container_automation_id,
     }
 
 
@@ -101,14 +104,27 @@ def doctor(store: MacroStore, *, backend: UIABackend | None = None) -> dict[str,
     except Exception as exc:
         store_error = str(exc)
         store_info["error"] = store_error
+    store_info["versions_exists"] = store.versions_path().exists()
     paused = store.load_paused_state()
     store_info["paused_replay"] = paused is not None
     if paused is not None:
+        paused_id = str(paused.get("macro_id") or "")
+        paused_rev = str(paused.get("macro_revision") or "")
+        modified_since_pause = False
+        if paused_rev and paused_id:
+            try:
+                cur_macro = store.get(paused_id)
+                if cur_macro is not None:
+                    modified_since_pause = compute_macro_revision(cur_macro) != paused_rev
+            except Exception:
+                modified_since_pause = False
         store_info["paused"] = {
-            "macro_id": str(paused.get("macro_id") or ""),
+            "macro_id": paused_id,
             "macro_name": str(paused.get("macro_name") or ""),
             "paused_on_step": int(paused.get("paused_on_step") or 0),
+            "phase": str(paused.get("phase") or ""),
             "reason": str(paused.get("reason") or ""),
+            "macro_modified_since_pause": modified_since_pause,
         }
 
     foreground: dict[str, Any] = {}

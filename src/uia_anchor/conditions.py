@@ -142,6 +142,8 @@ def evaluate_condition(
                     role=str(spec.get("role") or ""),
                     automation_id=render_template(str(spec.get("automation_id") or ""), env),
                     runtime_id=str(spec.get("runtime_id") or ""),
+                    container_name=render_template(str(spec.get("container_name") or ""), env),
+                    container_automation_id=render_template(str(spec.get("container_automation_id") or ""), env),
                 )
             min_score = float(spec.get("min_score", 28.0) or 28.0)
             try:
@@ -252,4 +254,21 @@ def validate_condition_spec(spec: Any, *, prefix: str = "") -> list[str]:
     elif ctype in ("file_exists", "file_not_exists"):
         if not str(spec.get("path") or "").strip():
             issues.append(f"{prefix}{ctype} requires a non-empty path")
+    elif ctype in ("ocr_exists", "ocr_not_exists"):
+        if not str(spec.get("text") or "").strip():
+            issues.append(f"{prefix}{ctype} requires a non-empty text")
+    elif ctype in ("image_exists", "image_not_exists"):
+        if not str(spec.get("image_template") or "").strip():
+            issues.append(f"{prefix}{ctype} requires a non-empty image_template")
+    elif ctype in ("window_title", "app_name"):
+        if not str(spec.get("value") or spec.get("text") or "").strip():
+            issues.append(f"{prefix}{ctype} requires a non-empty value")
+    elif ctype in ("uia_exists", "uia_not_exists", "element_exists", "element_not_exists"):
+        has_anchor = isinstance(spec.get("anchor"), Mapping) and bool(spec.get("anchor"))
+        has_field = any(
+            str(spec.get(k) or "").strip()
+            for k in ("name", "automation_id", "role", "runtime_id", "container_name", "container_automation_id")
+        )
+        if not has_anchor and not has_field:
+            issues.append(f"{prefix}{ctype} requires anchor or at least one locator field")
     return issues

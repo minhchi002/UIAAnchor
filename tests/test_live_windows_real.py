@@ -420,3 +420,174 @@ def test_live_windows_uia_bulk_password_and_template_match() -> None:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+_WIN32_GROUPBOX_FIXTURE_SCRIPT = r"""
+import ctypes, json, time
+from ctypes import wintypes
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+WS_OVERLAPPEDWINDOW = 0x00CF0000
+WS_VISIBLE = 0x10000000
+WS_CHILD = 0x40000000
+WS_EX_TOPMOST = 0x00000008
+BS_GROUPBOX = 0x00000007
+WM_DESTROY = 0x0002
+WM_TIMER = 0x0113
+
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [
+        ("style", wintypes.UINT),
+        ("lpfnWndProc", WNDPROC),
+        ("cbClsExtra", ctypes.c_int),
+        ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wintypes.HINSTANCE),
+        ("hIcon", wintypes.HICON),
+        ("hCursor", wintypes.HANDLE),
+        ("hbrBackground", wintypes.HBRUSH),
+        ("lpszMenuName", wintypes.LPCWSTR),
+        ("lpszClassName", wintypes.LPCWSTR),
+    ]
+
+class MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
+
+@WNDPROC
+def wndproc(hwnd, msg, wp, lp):
+    if msg == WM_TIMER or msg == WM_DESTROY:
+        user32.PostQuitMessage(0)
+        return 0
+    return user32.DefWindowProcW(hwnd, msg, wp, lp)
+
+user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.DefWindowProcW.restype = ctypes.c_ssize_t
+user32.CreateWindowExW.restype = wintypes.HWND
+
+hinst = kernel32.GetModuleHandleW(None)
+cls_name = f"UIAAnchorGroupProbe_{time.monotonic_ns()}"
+wc = WNDCLASSW()
+wc.lpfnWndProc = wndproc
+wc.hInstance = hinst
+wc.hbrBackground = wintypes.HBRUSH(6)
+wc.lpszClassName = cls_name
+user32.RegisterClassW(ctypes.byref(wc))
+
+top = user32.CreateWindowExW(
+    WS_EX_TOPMOST, cls_name, "UIAAnchorGroupProbe",
+    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+    140, 140, 460, 200, None, None, hinst, None,
+)
+grp1 = user32.CreateWindowExW(
+    0, "BUTTON", "Bản nháp",
+    WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+    12, 12, 200, 120, top, None, hinst, None,
+)
+btn1 = user32.CreateWindowExW(
+    0, "BUTTON", "Lưu",
+    WS_CHILD | WS_VISIBLE,
+    40, 56, 120, 36, top, None, hinst, None,
+)
+grp2 = user32.CreateWindowExW(
+    0, "BUTTON", "Xác nhận",
+    WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+    230, 12, 200, 120, top, None, hinst, None,
+)
+btn2 = user32.CreateWindowExW(
+    0, "BUTTON", "Lưu",
+    WS_CHILD | WS_VISIBLE,
+    260, 56, 120, 36, top, None, hinst, None,
+)
+
+def rect_of(hwnd):
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return [int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)]
+
+user32.ShowWindow(top, 5)
+user32.UpdateWindow(top)
+user32.SetTimer(top, 1, 6000, None)
+print(json.dumps({
+    "top_hwnd": int(top),
+    "grp1": rect_of(grp1),
+    "btn1": rect_of(btn1),
+    "grp2": rect_of(grp2),
+    "btn2": rect_of(btn2),
+}), flush=True)
+
+msg = MSG()
+while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+    user32.TranslateMessage(ctypes.byref(msg))
+    user32.DispatchMessageW(ctypes.byref(msg))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Live Windows UIA test requires Windows")
+def test_live_windows_win32_groupbox_container_disambiguation() -> None:
+    from uia_anchor.rehearsal import rehearse_macro
+    from uia_anchor.uia_backend import _enum_win32_children_fallback, resolve_anchor_live
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _WIN32_GROUPBOX_FIXTURE_SCRIPT],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        line = proc.stdout.readline().strip()
+        if not line:
+            pytest.skip("Native Win32 display unavailable in this session")
+        info = json.loads(line)
+        top_hwnd = int(info.get("top_hwnd") or 0)
+        if not top_hwnd:
+            pytest.skip("Could not resolve native HWND for groupbox probe")
+        time.sleep(0.15)
+        ctx = ("UIAAnchorGroupProbe", "UIAAnchorGroupProbe")
+        elements = _enum_win32_children_fallback(top_hwnd, ctx, max_elements=60)
+        if not elements:
+            pytest.skip("EnumChildWindows returned empty")
+        groups = [el for el in elements if el.role == "group" and el.name in ("Bản nháp", "Xác nhận")]
+        assert len(groups) == 2
+        saves = [el for el in elements if el.role == "button" and el.name == "Lưu"]
+        assert len(saves) == 2
+        draft_btn = next(el for el in saves if el.container_name == "Bản nháp")
+        confirm_btn = next(el for el in saves if el.container_name == "Xác nhận")
+        assert draft_btn is not confirm_btn
+
+        target_anchor = UIAElementAnchor(role="button", name="Lưu", container_name="Xác nhận")
+        backend = FakeBackend(elements)
+        found, _score, _cands = resolve_anchor_live(backend, target_anchor, min_score=20.0)
+        assert found is confirm_btn
+
+        macro = UserMacro.new(
+            "live-grp",
+            steps=[MacroStep(step_index=1, action="click", x=confirm_btn.bbox.center[0], y=confirm_btn.bbox.center[1], anchor=target_anchor)],
+        )
+        rep = rehearse_macro(macro, backend=backend, check_obstruction=False)
+        assert rep["ok"] is True
+        assert rep["steps"][0]["container"] == "Xác nhận"
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()

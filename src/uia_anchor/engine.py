@@ -537,7 +537,11 @@ class WorkflowEngine:
                 continue
 
             # Atomic UI action
-            outcome = run_atomic(rendered, env)
+            try:
+                outcome = run_atomic(rendered, env)
+            except BaseException:
+                _capture_pause(ReplayResult(ok=False, status="paused"), advance_current=False)
+                raise
             if outcome is not None:
                 if outcome.status == "paused":
                     advance = bool(outcome.log and any(e.get("event") == "post_condition_failed" for e in outcome.log))

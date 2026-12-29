@@ -10,21 +10,24 @@ from typing import Any
 from uia_anchor.codegen import macro_to_python_script
 from uia_anchor.gui_logic import (
     EditHistory,
-    apply_step_edits,
-    delete_step,
+    apply_step_edits_at_path,
+    delete_step_at_path,
     duplicate_macro,
-    duplicate_step,
+    duplicate_step_at_path,
     filter_macro_summaries,
     flatten_macro_view,
+    get_step_at_path,
     insert_step_at_path,
     macro_status_text,
-    move_step,
+    move_step_at_path,
     reorder_steps,
 )
 from uia_anchor.models import MacroStep, UserMacro
 from uia_anchor.recorder import MacroRecorder
+from uia_anchor.rehearsal import explain_step_target, rehearse_macro
 from uia_anchor.replayer import MacroReplayer
 from uia_anchor.storage import MacroStore
+from uia_anchor.uia_backend import WindowsUIABackend
 from uia_anchor.validation import validate_macro
 
 try:  # pragma: no cover - GUI toolkit availability depends on the Python installation
@@ -130,6 +133,7 @@ class MacroManagerApp:
         left_actions2.pack(fill=tk.X, pady=(0, 4))
         tk.Button(left_actions2, text="Undo", command=self._undo).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         tk.Button(left_actions2, text="Redo", command=self._redo).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        tk.Button(left_actions2, text="Versions", command=self._show_versions).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         body.add(left, minsize=260, width=310)
 
         # Right: step list with drag-and-drop reorder
@@ -153,6 +157,7 @@ class MacroManagerApp:
             ("Move Up", lambda: self._move_selected(-1)),
             ("Move Down", lambda: self._move_selected(1)),
             ("Edit Step", self._edit_selected_step),
+            ("Explain Step", self._explain_selected_step),
             ("Duplicate", self._duplicate_selected),
             ("Delete Step", self._delete_selected_step),
             ("Save Order", self._save_order),
@@ -168,6 +173,7 @@ class MacroManagerApp:
         replay_actions = tk.Frame(right)
         replay_actions.pack(fill=tk.X, pady=4)
         for label, command in (
+            ("Rehearse", lambda: self._run_rehearse()),
             ("Dry Run", lambda: self._run_replay(dry_run=True)),
             ("Replay", lambda: self._run_replay(dry_run=False)),
             ("Resume", lambda: self._run_resume()),
@@ -302,12 +308,24 @@ class MacroManagerApp:
             self.step_list.selection_set(idx)
             self.step_list.see(idx)
 
-    def _selected_top_level_index(self) -> int | None:
+    def _selected_view_row(self) -> Any | None:
         view_idx = self._selected_step_index()
         if view_idx is None or not (0 <= view_idx < len(self._step_view_rows)):
             return None
         row = self._step_view_rows[view_idx]
-        if row.is_header or len(row.path) != 1:
+        if row.is_header:
+            return None
+        return row
+
+    def _find_view_index_for_path(self, target_path: tuple[Any, ...]) -> int | None:
+        for i, row in enumerate(self._step_view_rows):
+            if not row.is_header and tuple(row.path) == tuple(target_path):
+                return i
+        return None
+
+    def _selected_top_level_index(self) -> int | None:
+        row = self._selected_view_row()
+        if row is None or len(row.path) != 1:
             return None
         return int(row.path[0])
 
@@ -411,40 +429,62 @@ class MacroManagerApp:
         self._save_and_reload(select_step=len(self.current_macro.steps) - 1)
         self._set_status(f"Added {norm} step")
 
-    def _save_and_reload(self, *, select_step: int | None = None) -> None:
+    def _save_and_reload(self, *, select_step: int | None = None, reason: str = "edit") -> None:
         if self.current_macro is None:
             return
-        self.store.save(self.current_macro)
+        self.store.save(self.current_macro, reason=reason)
         macro_id = self.current_macro.macro_id
         self._refresh_macros(select_id=macro_id)
         if select_step is not None and self.current_macro is not None and self.current_macro.steps:
             self._refresh_steps(select=select_step)
 
     # ------------------------------------------------------------------ drag-and-drop
+    def _top_level_index_for_view_index(self, view_idx: int) -> int | None:
+        if not (0 <= view_idx < len(self._step_view_rows)):
+            return None
+        row = self._step_view_rows[view_idx]
+        if row.is_header or len(row.path) != 1:
+            return None
+        return int(row.path[0])
+
     def _on_step_press(self, event: Any) -> None:
         if self.current_macro is None or not self.current_macro.steps:
             return
-        idx = int(self.step_list.nearest(event.y))
-        if 0 <= idx < len(self.current_macro.steps):
-            self._drag_from = idx
+        view_idx = int(self.step_list.nearest(event.y))
+        top_idx = self._top_level_index_for_view_index(view_idx)
+        if top_idx is not None:
+            self._drag_from = top_idx
             self._drag_snapshot = self.current_macro.to_dict()
             self._drag_history_pushed = False
             self.step_list.selection_clear(0, tk.END)
-            self.step_list.selection_set(idx)
+            self.step_list.selection_set(view_idx)
             self.step_list.configure(cursor="fleur")
+        else:
+            self._drag_from = None
+            if 0 <= view_idx < len(self._step_view_rows):
+                self.step_list.selection_clear(0, tk.END)
+                self.step_list.selection_set(view_idx)
 
     def _on_step_motion(self, event: Any) -> None:
         if self._drag_from is None or self.current_macro is None or not self.current_macro.steps:
             return
-        idx = int(self.step_list.nearest(event.y))
-        idx = max(0, min(len(self.current_macro.steps) - 1, idx))
-        if idx != self._drag_from:
+        view_idx = int(self.step_list.nearest(event.y))
+        top_idx = self._top_level_index_for_view_index(view_idx)
+        if top_idx is None:
+            return
+        top_idx = max(0, min(len(self.current_macro.steps) - 1, top_idx))
+        if top_idx != self._drag_from:
             if not self._drag_history_pushed and self._drag_snapshot is not None:
                 self.history.push_snapshot(self._drag_snapshot)
                 self._drag_history_pushed = True
-            reorder_steps(self.current_macro, self._drag_from, idx)
-            self._drag_from = idx
-            self._refresh_steps(select=idx)
+            reorder_steps(self.current_macro, self._drag_from, top_idx)
+            self._drag_from = top_idx
+            self._refresh_steps()
+            new_view = self._find_view_index_for_path((top_idx,))
+            if new_view is not None:
+                self.step_list.selection_clear(0, tk.END)
+                self.step_list.selection_set(new_view)
+                self.step_list.see(new_view)
             self._set_status("Reordering steps — release to save")
 
     def _on_step_release(self, _event: Any = None) -> None:
@@ -453,72 +493,95 @@ class MacroManagerApp:
         self._drag_history_pushed = False
         if self._drag_from is None:
             return
-        idx = self._drag_from
+        top_idx = self._drag_from
         self._drag_from = None
         if self.current_macro is None:
             return
-        self._save_and_reload(select_step=idx)
+        self._save_and_reload(reason="reorder")
+        new_view = self._find_view_index_for_path((top_idx,))
+        if new_view is not None:
+            self.step_list.selection_clear(0, tk.END)
+            self.step_list.selection_set(new_view)
+            self.step_list.see(new_view)
         self._set_status("Saved reordered steps")
 
     def _on_step_double_click(self, event: Any) -> None:
         if self.current_macro is None or not self.current_macro.steps:
             return
-        idx = int(self.step_list.nearest(event.y))
-        if 0 <= idx < len(self.current_macro.steps):
-            self._open_step_editor(idx)
+        view_idx = int(self.step_list.nearest(event.y))
+        if 0 <= view_idx < len(self._step_view_rows):
+            row = self._step_view_rows[view_idx]
+            if not row.is_header:
+                self._open_step_editor_at_path(tuple(row.path))
 
     # ------------------------------------------------------------------ step actions
     def _move_selected(self, delta: int) -> None:
         if self.current_macro is None:
             return
-        idx = self._selected_step_index()
-        if idx is None:
+        row = self._selected_view_row()
+        if row is None:
             return
-        target = idx + int(delta)
-        if not (0 <= target < len(self.current_macro.steps)):
-            return
+        path = tuple(row.path)
         self.history.push(self.current_macro)
-        move_step(self.current_macro, idx, delta)
-        self._save_and_reload(select_step=target)
+        move_step_at_path(self.current_macro, path, delta)
+        new_path = (*path[:-1], max(0, int(path[-1]) + int(delta)))
+        self._save_and_reload()
+        new_view = self._find_view_index_for_path(new_path)
+        if new_view is not None:
+            self.step_list.selection_clear(0, tk.END)
+            self.step_list.selection_set(new_view)
+            self.step_list.see(new_view)
         self._set_status("Step moved")
 
     def _duplicate_selected(self) -> None:
         if self.current_macro is None:
             return
-        idx = self._selected_step_index()
-        if idx is None:
+        row = self._selected_view_row()
+        if row is None:
             return
+        path = tuple(row.path)
         self.history.push(self.current_macro)
-        duplicate_step(self.current_macro, idx)
-        self._save_and_reload(select_step=idx + 1)
+        duplicate_step_at_path(self.current_macro, path)
+        new_path = (*path[:-1], int(path[-1]) + 1)
+        self._save_and_reload()
+        new_view = self._find_view_index_for_path(new_path)
+        if new_view is not None:
+            self.step_list.selection_clear(0, tk.END)
+            self.step_list.selection_set(new_view)
+            self.step_list.see(new_view)
         self._set_status("Step duplicated")
 
     def _delete_selected_step(self) -> None:
         if self.current_macro is None:
             return
-        idx = self._selected_step_index()
-        if idx is None:
+        row = self._selected_view_row()
+        if row is None:
             return
+        path = tuple(row.path)
         self.history.push(self.current_macro)
-        delete_step(self.current_macro, idx)
-        next_sel = idx if self.current_macro.steps else None
-        self._save_and_reload(select_step=next_sel)
+        delete_step_at_path(self.current_macro, path)
+        self._save_and_reload()
         self._set_status("Step deleted")
 
     def _edit_selected_step(self) -> None:
         if self.current_macro is None:
             return
-        idx = self._selected_step_index()
-        if idx is None:
+        row = self._selected_view_row()
+        if row is None:
             return
-        self._open_step_editor(idx)
+        self._open_step_editor_at_path(tuple(row.path))
 
     def _open_step_editor(self, index: int) -> None:
-        if self.current_macro is None or not (0 <= index < len(self.current_macro.steps)):
+        self._open_step_editor_at_path((index,))
+
+    def _open_step_editor_at_path(self, step_path: tuple[Any, ...]) -> None:
+        if self.current_macro is None:
             return
-        step = self.current_macro.steps[index]
+        step = get_step_at_path(self.current_macro, step_path)
+        if step is None:
+            return
         dialog = tk.Toplevel(self.root)
-        dialog.title(f"Edit Step {index + 1}")
+        dialog.title(f"Edit Step {step.step_index}")
         dialog.transient(self.root)
         dialog.grab_set()
         fields = [
@@ -561,14 +624,19 @@ class MacroManagerApp:
             updates["clear_first"] = bool(clear_var.get())
             try:
                 candidate = UserMacro.from_dict(self.current_macro.to_dict())
-                apply_step_edits(candidate, index, updates)
+                apply_step_edits_at_path(candidate, step_path, updates)
             except Exception as exc:
                 messagebox.showerror("Edit Step", str(exc), parent=dialog)
                 return
             self.history.push(self.current_macro)
             self.current_macro = candidate
             dialog.destroy()
-            self._save_and_reload(select_step=index)
+            self._save_and_reload()
+            new_view = self._find_view_index_for_path(step_path)
+            if new_view is not None:
+                self.step_list.selection_clear(0, tk.END)
+                self.step_list.selection_set(new_view)
+                self.step_list.see(new_view)
             self._set_status("Step updated")
 
         tk.Button(buttons, text="Save", width=10, command=save).pack(side=tk.LEFT, padx=4)
@@ -584,7 +652,7 @@ class MacroManagerApp:
             self._set_status("Nothing to undo")
             return
         self.current_macro = previous
-        self.store.save(self.current_macro)
+        self.store.save(self.current_macro, reason="undo")
         self._refresh_macros(select_id=self.current_macro.macro_id)
         self._set_status("Undo")
 
@@ -596,9 +664,81 @@ class MacroManagerApp:
             self._set_status("Nothing to redo")
             return
         self.current_macro = replayed
-        self.store.save(self.current_macro)
+        self.store.save(self.current_macro, reason="redo")
         self._refresh_macros(select_id=self.current_macro.macro_id)
         self._set_status("Redo")
+
+    def _show_versions(self) -> None:
+        if self.current_macro is None:
+            return
+        versions = self.store.list_versions(self.current_macro.macro_id)
+        if not versions:
+            messagebox.showinfo("Versions", "No saved versions yet.", parent=self.root)
+            return
+        lines = [
+            f"v{v['version_id']}  [{v['revision_hash'][:8]}]  {v['reason']}  ({v['step_count']} steps)"
+            for v in versions[:15]
+        ]
+        chosen = simpledialog.askinteger(
+            "Rollback Version",
+            "Saved revisions:\n" + "\n".join(lines) + "\n\nEnter version number to restore:",
+            parent=self.root,
+            minvalue=1,
+        )
+        if chosen is None:
+            return
+        try:
+            restored = self.store.rollback_version(self.current_macro.macro_id, int(chosen))
+        except Exception as exc:
+            messagebox.showerror("Rollback failed", str(exc), parent=self.root)
+            return
+        self.history.clear()
+        self.current_macro = restored
+        self._refresh_macros(select_id=restored.macro_id)
+        self._set_status(f"Restored macro to v{chosen}")
+
+    def _explain_selected_step(self) -> None:
+        if self._replaying or self.current_macro is None:
+            return
+        row = self._selected_view_row()
+        if row is None:
+            self._set_status("Select a step to explain")
+            return
+        step = get_step_at_path(self.current_macro, tuple(row.path))
+        if step is None:
+            self._set_status("Selected step is unavailable")
+            return
+
+        class _DictResult:
+            def __init__(self, data: dict[str, Any]) -> None:
+                self._data = data
+
+            def to_dict(self) -> dict[str, Any]:
+                return self._data
+
+        def _run() -> _DictResult:
+            backend = WindowsUIABackend()
+            return _DictResult(explain_step_target(backend, step))
+
+        self._start_worker(_run, dry_run=True, label=f"explain step {step.step_index}")
+
+    def _run_rehearse(self) -> None:
+        if self._replaying or self.current_macro is None:
+            return
+        macro = self.current_macro
+
+        class _DictResult:
+            def __init__(self, data: dict[str, Any]) -> None:
+                self._data = data
+
+            def to_dict(self) -> dict[str, Any]:
+                return self._data
+
+        def _run() -> _DictResult:
+            backend = WindowsUIABackend()
+            return _DictResult(rehearse_macro(macro, backend=backend))
+
+        self._start_worker(_run, dry_run=True, label="rehearse")
 
     def _save_order(self) -> None:
         if self.current_macro is None:

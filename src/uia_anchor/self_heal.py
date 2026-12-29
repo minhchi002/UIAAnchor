@@ -216,10 +216,33 @@ def attempt_self_heal(
         return outcome
 
     changed: list[str] = []
+    old_w = int(anchor.bbox.width) if isinstance(anchor.bbox, BBox) else 0
+    old_h = int(anchor.bbox.height) if isinstance(anchor.bbox, BBox) else 0
     if candidate.bbox.area > 0 and candidate.bbox != anchor.bbox:
         anchor.bbox = BBox.from_dict(candidate.bbox.to_dict())
         changed.append("bbox")
-    for field_name in ("runtime_id", "automation_id", "name", "role", "control_type_id", "class_name"):
+        if (
+            anchor.safe_click_rel
+            and old_w > 0
+            and old_h > 0
+            and (
+                abs(candidate.bbox.width - old_w) > old_w * 0.4
+                or abs(candidate.bbox.height - old_h) > old_h * 0.4
+            )
+        ):
+            anchor.safe_click_rel = []
+            changed.append("safe_click_rel")
+    for field_name in (
+        "runtime_id",
+        "automation_id",
+        "name",
+        "role",
+        "control_type_id",
+        "class_name",
+        "container_name",
+        "container_role",
+        "container_automation_id",
+    ):
         new_val = getattr(candidate, field_name)
         if new_val and getattr(anchor, field_name) != new_val:
             setattr(anchor, field_name, new_val)

@@ -6,6 +6,7 @@ import logging
 import math
 import threading
 import time
+import uuid
 from typing import Any
 
 from uia_anchor.data_table import TableError, load_table
@@ -23,9 +24,12 @@ from uia_anchor.models import (
     UIAElementAnchor,
     UIElement,
     UserMacro,
+    compute_macro_revision,
+    compute_step_fingerprint,
     is_web_root_document,
     normalize_text,
 )
+from uia_anchor.pre_click import ClickCircuitBreaker, verify_and_adjust_click_point
 from uia_anchor.self_heal import attempt_self_heal
 from uia_anchor.storage import MacroStore
 from uia_anchor.uia_backend import (
@@ -34,12 +38,19 @@ from uia_anchor.uia_backend import (
     WindowsUIABackend,
     anchor_matches_element,
     element_pressed_state,
+    is_ambiguous_resolution,
     normalize_role,
     resolve_anchor_live,
     safe_click_point,
+    score_candidates_with_ordinals,
     wait_for_element,
 )
-from uia_anchor.verify import is_sensitive_context, verify_post_condition
+from uia_anchor.verify import (
+    is_nested_editable_focus,
+    is_sensitive_context,
+    redact_accidental_secrets,
+    verify_post_condition,
+)
 from uia_anchor.vlm_backend import VLMConfig, get_default_vlm_backend
 
 logger = logging.getLogger(__name__)
@@ -79,6 +90,16 @@ _TERMINAL_APPS = frozenset(
         "cascadia_hosting_window_class",
     }
 )
+
+
+def _sanitize_inflight_step_dict(step: MacroStep) -> dict[str, Any]:
+    raw = step.to_dict()
+    if raw.get("sensitive"):
+        if raw.get("text"):
+            raw["text"] = ""
+    elif str(raw.get("action") or "").strip().casefold() == "type_text" and raw.get("text"):
+        raw["text"] = redact_accidental_secrets(str(raw["text"]))
+    return raw
 
 
 def _live_window_bbox(backend: UIABackend) -> BBox:
@@ -160,6 +181,7 @@ class MacroReplayer:
         self._pause_gate.set()
         self._stop_event = threading.Event()
         self._state_lock = threading.RLock()
+        self._active_run_lock = threading.Lock()
 
     # ------------------------------------------------------------------ public controls
     @property
@@ -215,8 +237,12 @@ class MacroReplayer:
         # so a resume never repeats a click that could double-toggle or double-submit.
         resume_from = step.step_index + 1 if after_action else step.step_index
         state = {
+            "run_id": uuid.uuid4().hex[:12],
             "macro_id": macro.macro_id,
             "macro_name": macro.name,
+            "macro_revision": compute_macro_revision(macro),
+            "step_fingerprint": compute_step_fingerprint(step),
+            "phase": "after_action" if after_action else "before_action",
             "paused_on_step": step.step_index,
             "resume_from_step": resume_from,
             "after_action": bool(after_action),
@@ -389,8 +415,10 @@ class MacroReplayer:
             return None
         if bbox_obj.area <= 0:
             return None
+        img_scale = float(getattr(match, "scale", 1.0) or 1.0)
         if len(anchor.image_offset) >= 2:
-            offset_x, offset_y = int(anchor.image_offset[0]), int(anchor.image_offset[1])
+            offset_x = int(round(int(anchor.image_offset[0]) * img_scale))
+            offset_y = int(round(int(anchor.image_offset[1]) * img_scale))
         else:
             offset_x, offset_y = bbox_obj.width // 2, bbox_obj.height // 2
         click_x = bbox_obj.x + offset_x
@@ -694,9 +722,22 @@ class MacroReplayer:
         changes: dict[str, Any] = {}
         source = (resolved.source or "uia").casefold()
         if source == "uia":
+            old_w = int(anchor.bbox.width) if isinstance(anchor.bbox, BBox) else 0
+            old_h = int(anchor.bbox.height) if isinstance(anchor.bbox, BBox) else 0
             if resolved.bbox.area > 0 and resolved.bbox != anchor.bbox:
                 anchor.bbox = BBox.from_dict(resolved.bbox.to_dict())
                 changes["bbox"] = anchor.bbox.to_dict()
+                if (
+                    anchor.safe_click_rel
+                    and old_w > 0
+                    and old_h > 0
+                    and (
+                        abs(resolved.bbox.width - old_w) > old_w * 0.4
+                        or abs(resolved.bbox.height - old_h) > old_h * 0.4
+                    )
+                ):
+                    anchor.safe_click_rel = []
+                    changes["safe_click_rel"] = []
             if backend is not None:
                 live_win = _live_window_bbox(backend)
                 if live_win.area > 0 and live_win != anchor.window_bbox:
@@ -709,6 +750,9 @@ class MacroReplayer:
                 ("runtime_id", resolved.runtime_id),
                 ("control_type_id", resolved.control_type_id),
                 ("class_name", resolved.class_name),
+                ("container_name", resolved.container_name),
+                ("container_role", resolved.container_role),
+                ("container_automation_id", resolved.container_automation_id),
             ):
                 if value and getattr(anchor, field_name) != value:
                     setattr(anchor, field_name, value)
@@ -865,6 +909,7 @@ class MacroReplayer:
         focus_before_type: bool,
         backend: UIABackend | None = None,
         paste_text: bool = False,
+        idempotent_typing: bool = False,
     ) -> tuple[bool, str]:
         action = (step.action or "click").casefold()
         px, py = int(point[0]), int(point[1])
@@ -888,6 +933,10 @@ class MacroReplayer:
         if action == "type_text":
             def _is_focus_mismatch(focus_el: UIElement | None) -> bool:
                 if focus_el is None:
+                    return False
+                if step.anchor is not None and is_nested_editable_focus(
+                    step.anchor.bbox, focus_el, expected_app=step.anchor.app_name
+                ):
                     return False
                 f_role = normalize_role(focus_el.role)
                 a_role = normalize_role(step.anchor.role) if step.anchor is not None else ""
@@ -956,6 +1005,15 @@ class MacroReplayer:
                         mismatch = _is_focus_mismatch(live_focus)
                     if mismatch:
                         return False, "non_editable_focus"
+            if idempotent_typing and not step.clear_first and step.text.strip():
+                check_el = live_focus if (live_focus is not None and live_focus.value) else resolved
+                if (
+                    check_el is not None
+                    and not check_el.is_password
+                    and not is_web_root_document(check_el)
+                    and (check_el.value or "").strip() == step.text.strip()
+                ):
+                    return True, "typing_already_satisfied"
             if step.clear_first:
                 driver.hotkey(["ctrl", "a"])
                 driver.press_key("backspace")
@@ -992,6 +1050,9 @@ class MacroReplayer:
         strict_window: bool = False,
         self_heal: bool = True,
         idempotent_toggles: bool = False,
+        idempotent_typing: bool = False,
+        strict_ambiguity: bool = False,
+        max_consecutive_failures: int = 3,
         check_obstruction: bool = False,
         vlm_fallback: bool | None = None,
         vlm_config: VLMConfig | None = None,
@@ -1001,6 +1062,7 @@ class MacroReplayer:
         row_range: str = "",
         max_iterations: int | None = None,
         _resume_cursor: list[dict[str, Any]] | None = None,
+        _initial_log: list[dict[str, Any]] | None = None,
     ) -> ReplayResult:
         """Replay a macro with live UIA re-grounding, fallback chain, and verification.
 
@@ -1011,9 +1073,91 @@ class MacroReplayer:
             macro = self.store.require(macro)
         if on_ui_change not in ("relocate", "pause", "fail"):
             raise ValueError("on_ui_change must be one of: 'relocate', 'pause', 'fail'")
+        acquired_run_lock = False
+        if not dry_run:
+            if not self._active_run_lock.acquire(blocking=False):
+                return ReplayResult(
+                    ok=False,
+                    status="failed",
+                    macro_id=macro.macro_id,
+                    macro_name=macro.name,
+                    total_steps=len(macro.steps),
+                    reason="replay_already_in_progress",
+                )
+            acquired_run_lock = True
+        try:
+            return self._replay_impl(
+                macro,
+                on_ui_change=on_ui_change,
+                drift_pause_threshold_px=drift_pause_threshold_px,
+                min_anchor_score=min_anchor_score,
+                step_timeout_ms=step_timeout_ms,
+                post_verify_timeout_ms=post_verify_timeout_ms,
+                verify_post_actions=verify_post_actions,
+                speed=speed,
+                start_from_step=start_from_step,
+                focus_before_type=focus_before_type,
+                dry_run=dry_run,
+                adapt=adapt,
+                paste_text=paste_text,
+                strict_window=strict_window,
+                self_heal=self_heal,
+                idempotent_toggles=idempotent_toggles,
+                idempotent_typing=idempotent_typing,
+                strict_ambiguity=strict_ambiguity,
+                max_consecutive_failures=max_consecutive_failures,
+                check_obstruction=check_obstruction,
+                vlm_fallback=vlm_fallback,
+                vlm_config=vlm_config,
+                variables=variables,
+                data_file=data_file,
+                data_sheet=data_sheet,
+                row_range=row_range,
+                max_iterations=max_iterations,
+                _resume_cursor=_resume_cursor,
+                _initial_log=_initial_log,
+            )
+        finally:
+            if acquired_run_lock:
+                self._active_run_lock.release()
+
+    def _replay_impl(
+        self,
+        macro: UserMacro,
+        *,
+        on_ui_change: str = "relocate",
+        drift_pause_threshold_px: float = 48.0,
+        min_anchor_score: float = 28.0,
+        step_timeout_ms: int = 1500,
+        post_verify_timeout_ms: int = 600,
+        verify_post_actions: bool = True,
+        speed: float = 1.0,
+        start_from_step: int = 1,
+        focus_before_type: bool = True,
+        dry_run: bool = False,
+        adapt: bool = False,
+        paste_text: bool = False,
+        strict_window: bool = False,
+        self_heal: bool = True,
+        idempotent_toggles: bool = False,
+        idempotent_typing: bool = False,
+        strict_ambiguity: bool = False,
+        max_consecutive_failures: int = 3,
+        check_obstruction: bool = False,
+        vlm_fallback: bool | None = None,
+        vlm_config: VLMConfig | None = None,
+        variables: dict[str, Any] | None = None,
+        data_file: str = "",
+        data_sheet: str = "",
+        row_range: str = "",
+        max_iterations: int | None = None,
+        _resume_cursor: list[dict[str, Any]] | None = None,
+        _initial_log: list[dict[str, Any]] | None = None,
+    ) -> ReplayResult:
         macro.reindex()
-        # A brand-new replay replaces any stale automatic pause left by an earlier run.
-        self.clear_paused()
+        # Only a real replay replaces any stale automatic pause left by an earlier run.
+        if not dry_run:
+            self.clear_paused()
         if vlm_config is not None:
             self.vlm_config = vlm_config
             self._vlm_checked = self.vlm_backend is not None
@@ -1036,11 +1180,14 @@ class MacroReplayer:
             "strict_window": bool(strict_window),
             "self_heal": bool(self_heal),
             "idempotent_toggles": bool(idempotent_toggles),
+            "idempotent_typing": bool(idempotent_typing),
+            "strict_ambiguity": bool(strict_ambiguity),
+            "max_consecutive_failures": int(max_consecutive_failures),
             "check_obstruction": bool(check_obstruction),
             "vlm_fallback": bool(effective_vlm),
             "max_iterations": max_iterations,
         }
-        log: list[dict[str, Any]] = []
+        log: list[dict[str, Any]] = list(_initial_log or [])
         result = ReplayResult(
             ok=False,
             status="failed",
@@ -1079,9 +1226,12 @@ class MacroReplayer:
         # Steps before the resume point are already considered done (including an action that
         # completed before its post-condition paused).
         steps_done = max(0, min(len(macro.steps), start_at - 1))
+        breaker = ClickCircuitBreaker(max_failures=max(1, int(max_consecutive_failures)))
+        inflight_state: dict[str, Any] | None = None
+        run_id = uuid.uuid4().hex[:12]
 
         def _run_one(step: MacroStep) -> ReplayResult | None:
-            nonlocal steps_done
+            nonlocal steps_done, inflight_state
             if self._stop_event.is_set():
                 return self._fail(macro, step, reason="stopped_by_user", steps_done=steps_done, log=log)
             manual_pause = self._wait_manual_pause(macro)
@@ -1176,6 +1326,33 @@ class MacroReplayer:
                     return self._pause(macro, step, reason="target_disabled", steps_done=steps_done, log=log, options=options)
                 return self._fail(macro, step, reason="target_disabled", steps_done=steps_done, log=log)
 
+            if (
+                strict_ambiguity
+                and resolved is not None
+                and (resolved.source or "uia").casefold() == "uia"
+                and step.anchor is not None
+                and len(candidates) >= 2
+            ):
+                expected_pt = (
+                    self._translated_reference_point(backend, step.anchor, step)
+                    if step.anchor.window_bbox.area > 0
+                    else None
+                )
+                scored_rows = score_candidates_with_ordinals(
+                    backend,
+                    step.anchor,
+                    candidates,
+                    click_x=step.x,
+                    click_y=step.y,
+                    expected_point=expected_pt,
+                )
+                scored_cands = [(sc, el) for sc, el, _bd in scored_rows]
+                if is_ambiguous_resolution(step.anchor, scored_cands, min_score=min_anchor_score):
+                    log.append({"step": step.step_index, "action": step.action, "event": "ambiguous_target"})
+                    if on_ui_change == "fail":
+                        return self._fail(macro, step, reason="ambiguous_target", steps_done=steps_done, log=log)
+                    return self._pause(macro, step, reason="ambiguous_target", steps_done=steps_done, log=log, options=options)
+
             if resolved is not None and resolved.source == "ocr":
                 log.append(
                     {
@@ -1242,59 +1419,55 @@ class MacroReplayer:
                         return self._fail(macro, step, reason="pre_state_mismatch", steps_done=steps_done, log=log)
                     return self._pause(macro, step, reason="pre_state_mismatch", steps_done=steps_done, log=log, options=options)
 
-            if (step.action or "").casefold() in ("click", "double_click", "right_click"):
-                point, guard_ev, blocked_child = self._resolve_target_point_with_guard(
-                    step, resolved, candidates=candidates, backend=backend
+            step_sig = f"{step.step_index}:{step.action}:{step.anchor.display_name if step.anchor is not None else ''}"
+            if (step.action or "").casefold() in ("click", "double_click", "right_click", "type_text"):
+                decision = verify_and_adjust_click_point(
+                    backend,
+                    step,
+                    resolved,
+                    candidates=candidates,
+                    check_obstruction=bool(
+                        check_obstruction and (step.action or "").casefold() in ("click", "double_click", "right_click")
+                    ),
                 )
-                if guard_ev is not None:
-                    if blocked_child:
-                        log.append(
-                            {
-                                "step": step.step_index,
-                                "action": step.action,
-                                "event": "blocked_by_child_control",
-                                **guard_ev,
-                            }
+                point = decision.point
+                if not decision.ok:
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": decision.event or decision.reason,
+                            **decision.detail,
+                        }
+                    )
+                    if breaker.record_failure(step_sig, decision.reason):
+                        log.append({"step": step.step_index, "action": step.action, "event": "circuit_breaker_tripped", "reason": decision.reason})
+                        return self._fail(macro, step, reason="circuit_breaker_tripped", steps_done=steps_done, log=log)
+                    if decision.reason == "unexpected_sensitive_target":
+                        return self._fail(macro, step, reason="unexpected_sensitive_target", steps_done=steps_done, log=log)
+                    if on_ui_change in ("pause", "relocate"):
+                        return self._pause(
+                            macro, step, reason=decision.reason, steps_done=steps_done, log=log, options=options
                         )
-                        if on_ui_change in ("pause", "relocate"):
-                            return self._pause(
-                                macro, step, reason="blocked_by_child_control", steps_done=steps_done, log=log, options=options
-                            )
-                        return self._fail(
-                            macro, step, reason="blocked_by_child_control", steps_done=steps_done, log=log
-                        )
+                    return self._fail(macro, step, reason=decision.reason, steps_done=steps_done, log=log)
+                if decision.adjusted:
                     log.append(
                         {
                             "step": step.step_index,
                             "action": step.action,
                             "event": "cross_role_blocker_guarded",
-                            **guard_ev,
+                            **decision.detail,
                         }
                     )
+                    if (adapt or self_heal) and step.anchor is not None and decision.learned_safe_rel:
+                        if step.anchor.safe_click_rel != decision.learned_safe_rel:
+                            step.anchor.safe_click_rel = list(decision.learned_safe_rel)
+                            try:
+                                self.store.save(macro, reason="adapt")
+                            except Exception:
+                                logger.debug("Could not persist learned safe_click_rel", exc_info=True)
             else:
                 point = self._target_point(step, resolved, candidates=candidates, backend=backend)
-
-            if check_obstruction and (step.action or "").casefold() in ("click", "double_click", "right_click"):
-                obs_fn = getattr(backend, "check_point_obstruction", None)
-                if callable(obs_fn):
-                    try:
-                        obs = obs_fn(point[0], point[1])
-                    except Exception:
-                        obs = None
-                    if isinstance(obs, dict) and obs.get("obstructed"):
-                        log.append(
-                            {
-                                "step": step.step_index,
-                                "action": step.action,
-                                "event": "window_obstructed",
-                                "covering_title": str(obs.get("covering_title") or "")[:80],
-                            }
-                        )
-                        if on_ui_change in ("pause", "relocate"):
-                            return self._pause(
-                                macro, step, reason="window_obstructed", steps_done=steps_done, log=log, options=options
-                            )
-                        return self._fail(macro, step, reason="window_obstructed", steps_done=steps_done, log=log)
             drift = 0.0
             if resolved is not None and step.anchor is not None:
                 if (resolved.source or "uia").casefold() == "uia" and step.anchor.bbox.area > 0:
@@ -1351,6 +1524,21 @@ class MacroReplayer:
 
             if driver is None:  # pragma: no cover - defensive
                 return self._fail(macro, step, reason="input_driver_unavailable", steps_done=steps_done, log=log)
+            inflight_state = {
+                "run_id": run_id,
+                "macro_id": macro.macro_id,
+                "macro_name": macro.name,
+                "macro_revision": compute_macro_revision(macro),
+                "step_fingerprint": compute_step_fingerprint(step),
+                "step_dict": _sanitize_inflight_step_dict(step),
+                "phase": "dispatched",
+                "paused_on_step": step.step_index,
+                "resume_from_step": step.step_index,
+                "after_action": False,
+                "reason": "interrupted_inflight",
+                "paused_at": time.time(),
+                "options": dict(options),
+            }
             executed, detail = self._execute(
                 driver,
                 step,
@@ -1359,13 +1547,31 @@ class MacroReplayer:
                 focus_before_type=focus_before_type,
                 backend=backend,
                 paste_text=paste_text,
+                idempotent_typing=idempotent_typing,
             )
             if not executed:
+                inflight_state = None
+                if breaker.record_failure(step_sig, detail):
+                    log.append({"step": step.step_index, "action": step.action, "event": "circuit_breaker_tripped", "reason": detail})
+                    return self._fail(macro, step, reason="circuit_breaker_tripped", steps_done=steps_done, log=log)
                 if detail == "non_editable_focus":
                     log.append({"step": step.step_index, "action": step.action, "event": "non_editable_focus"})
                     if on_ui_change in ("pause", "relocate"):
                         return self._pause(macro, step, reason="non_editable_focus", steps_done=steps_done, log=log, options=options, after_action=False)
                 return self._fail(macro, step, reason=detail, steps_done=steps_done, log=log)
+            if detail == "typing_already_satisfied":
+                inflight_state = None
+                breaker.record_success(step_sig)
+                steps_done += 1
+                log.append(
+                    {
+                        "step": step.step_index,
+                        "action": step.action,
+                        "event": "already_satisfied",
+                        "detail": detail,
+                    }
+                )
+                return None
 
             post_delay = max(0, int(step.post_delay_ms)) / 1000.0
             if post_delay:
@@ -1379,10 +1585,16 @@ class MacroReplayer:
                     timeout_ms=post_verify_timeout_ms,
                 )
                 if not ok_post:
+                    inflight_state = None
                     log.append({"step": step.step_index, "action": step.action, "event": "post_condition_failed", "detail": note})
+                    if breaker.record_failure(step_sig, note):
+                        log.append({"step": step.step_index, "action": step.action, "event": "circuit_breaker_tripped", "reason": note})
+                        return self._fail(macro, step, reason="circuit_breaker_tripped", steps_done=steps_done, log=log)
                     if on_ui_change in ("pause", "relocate"):
                         return self._pause(macro, step, reason=note, steps_done=steps_done, log=log, options=options, after_action=True)
                     return self._fail(macro, step, reason=note, steps_done=steps_done, log=log)
+            inflight_state = None
+            breaker.record_success(step_sig)
 
             if self_heal and resolved is not None and (resolved.source or "").casefold() in ("ocr", "image_template", "vlm"):
                 heal_outcome = attempt_self_heal(
@@ -1406,7 +1618,7 @@ class MacroReplayer:
                         }
                     )
                     try:
-                        self.store.save(macro)
+                        self.store.save(macro, reason="self_heal")
                     except Exception:
                         logger.debug("Could not persist self-healed macro", exc_info=True)
                 elif heal_outcome.reason not in ("not_fallback_source", "no_anchor", "unchanged"):
@@ -1425,7 +1637,7 @@ class MacroReplayer:
                 if adapted_fields:
                     log.append({"step": step.step_index, "action": step.action, "event": "anchor_adapted", "fields": sorted(adapted_fields)})
                     try:
-                        self.store.save(macro)
+                        self.store.save(macro, reason="adapt")
                     except Exception:
                         logger.debug("Could not persist adapted macro", exc_info=True)
 
@@ -1463,6 +1675,9 @@ class MacroReplayer:
                                 self.store.save_paused_state(self._paused)
                             except Exception:
                                 pass
+                        elif inflight_state is not None:
+                            inflight_state["cursor_stack"] = cursor_snap
+                            inflight_state["variables"] = saved_vars
 
                 stopped_result, _final_vars = engine.run(
                     macro,
@@ -1486,7 +1701,8 @@ class MacroReplayer:
                         result = stopped
                         return result
 
-            self.clear_paused()
+            if not dry_run:
+                self.clear_paused()
             result.ok = True
             result.status = "completed"
             result.steps_done = steps_done
@@ -1494,6 +1710,13 @@ class MacroReplayer:
             result.dry_run = bool(dry_run)
             return result
         finally:
+            if inflight_state is not None and not dry_run:
+                with self._state_lock:
+                    self._paused = dict(inflight_state)
+                try:
+                    self.store.save_paused_state(inflight_state)
+                except Exception:
+                    logger.debug("Could not persist interrupted inflight state", exc_info=True)
             if driver is not None and not result.ok and hasattr(driver, "release_all_keys"):
                 try:
                     driver.release_all_keys()
@@ -1504,6 +1727,8 @@ class MacroReplayer:
         self,
         *,
         macro: UserMacro | None = None,
+        allow_modified_macro: bool = False,
+        force_retry_inflight: bool = False,
         **overrides: Any,
     ) -> ReplayResult:
         """Resume from the last automatic pause; re-grounds the paused step on live UIA.
@@ -1532,13 +1757,89 @@ class MacroReplayer:
                 macro_id=str(paused.get("macro_id") or ""),
                 reason="paused_macro_not_found",
             )
-        self.clear_paused()
+        macro_obj.reindex()
+        paused_rev = str(paused.get("macro_revision") or "")
+        if paused_rev and paused_rev != compute_macro_revision(macro_obj) and not allow_modified_macro:
+            return ReplayResult(
+                ok=False,
+                status="failed",
+                macro_id=macro_obj.macro_id,
+                macro_name=macro_obj.name,
+                paused_on_step=int(paused.get("paused_on_step") or 0),
+                total_steps=len(macro_obj.steps),
+                reason="macro_modified_since_pause",
+            )
+
         options = dict(paused.get("options") or {})
         options.update(overrides)
-        if "start_from_step" not in overrides:
+        initial_log: list[dict[str, Any]] = []
+        advance_nested_cursor = False
+        if paused.get("phase") == "dispatched":
+            p_idx = int(paused.get("paused_on_step") or 0)
+            if isinstance(paused.get("step_dict"), dict):
+                p_step: MacroStep | None = MacroStep.from_dict(paused["step_dict"], default_index=p_idx or 1)
+            elif 1 <= p_idx <= len(macro_obj.steps):
+                p_step = macro_obj.steps[p_idx - 1]
+            else:
+                p_step = None
+            if p_step is not None and not p_step.post_condition.is_empty():
+                try:
+                    ok_post, _note = verify_post_condition(self._ensure_backend(), p_step, timeout_ms=120)
+                except Exception:
+                    ok_post = False
+                if ok_post:
+                    if isinstance(paused.get("cursor_stack"), list) and paused.get("cursor_stack"):
+                        advance_nested_cursor = True
+                    else:
+                        options["start_from_step"] = p_step.step_index + 1
+                    initial_log.append(
+                        {
+                            "step": p_step.step_index,
+                            "action": p_step.action,
+                            "event": "inflight_verified_already_applied",
+                        }
+                    )
+                elif not force_retry_inflight:
+                    return ReplayResult(
+                        ok=False,
+                        status="paused",
+                        macro_id=macro_obj.macro_id,
+                        macro_name=macro_obj.name,
+                        paused_on_step=p_step.step_index,
+                        total_steps=len(macro_obj.steps),
+                        reason="uncertain_inflight_step",
+                    )
+            elif (
+                p_step is not None
+                and (p_step.action or "").casefold()
+                in ("click", "double_click", "right_click", "type_text", "press_key", "hotkey")
+                and not force_retry_inflight
+            ):
+                return ReplayResult(
+                    ok=False,
+                    status="paused",
+                    macro_id=macro_obj.macro_id,
+                    macro_name=macro_obj.name,
+                    paused_on_step=p_step.step_index,
+                    total_steps=len(macro_obj.steps),
+                    reason="uncertain_inflight_step",
+                )
+
+        if not bool(options.get("dry_run", False)):
+            self.clear_paused()
+        if "start_from_step" not in overrides and "start_from_step" not in options:
+            options["start_from_step"] = int(paused.get("resume_from_step") or paused.get("paused_on_step") or 1)
+        elif "start_from_step" not in overrides and paused.get("phase") != "dispatched":
             options["start_from_step"] = int(paused.get("resume_from_step") or paused.get("paused_on_step") or 1)
         if "cursor_stack" in paused and "_resume_cursor" not in overrides:
-            options["_resume_cursor"] = paused.get("cursor_stack")
+            import copy
+
+            cursor_copy = copy.deepcopy(paused.get("cursor_stack"))
+            if advance_nested_cursor and isinstance(cursor_copy, list) and cursor_copy:
+                cursor_copy[-1]["index"] = int(cursor_copy[-1].get("index") or 0) + 1
+            options["_resume_cursor"] = cursor_copy
         if "variables" in paused and "variables" not in overrides:
             options["variables"] = deserialize_variables(paused.get("variables"))
+        if initial_log:
+            options["_initial_log"] = initial_log
         return self.replay(macro_obj, **options)

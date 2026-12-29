@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -120,6 +121,8 @@ def describe_step(index: int, step: MacroStep) -> str:
         label = anchor.name or anchor.automation_id or anchor.ocr_text or anchor.semantic_target or anchor.role
         if label:
             parts.append(f"-> {label[:36]}")
+        if anchor.container_name:
+            parts.append(f"[GRP:{anchor.container_name[:20]}]")
         if anchor.ocr_text and not anchor.name and not anchor.automation_id:
             parts.append("[OCR]")
         if anchor.image_template:
@@ -209,6 +212,94 @@ def _get_step_list_at_path(macro: UserMacro, list_path: tuple[Any, ...]) -> list
     return current
 
 
+def get_step_at_path(macro: UserMacro, step_path: tuple[Any, ...]) -> MacroStep | None:
+    """Resolve a step from a flat ``(idx,)`` or nested ``(0, 'then', 1)`` path tuple."""
+    if not step_path or len(step_path) % 2 == 0:
+        return None
+    parent_list = _get_step_list_at_path(macro, step_path[:-1])
+    if parent_list is None:
+        return None
+    idx = int(step_path[-1])
+    if not (0 <= idx < len(parent_list)):
+        return None
+    return parent_list[idx]
+
+
+def duplicate_step_at_path(macro: UserMacro, step_path: tuple[Any, ...]) -> UserMacro:
+    """Clone the step at ``step_path`` right after itself inside its owning branch/body."""
+    if not step_path or len(step_path) % 2 == 0:
+        return macro
+    parent_list = _get_step_list_at_path(macro, step_path[:-1])
+    if parent_list is None:
+        return macro
+    idx = int(step_path[-1])
+    if not (0 <= idx < len(parent_list)):
+        return macro
+    clone = MacroStep.from_dict(parent_list[idx].to_dict(), default_index=idx + 2)
+    parent_list.insert(idx + 1, clone)
+    macro.reindex()
+    return macro
+
+
+_PATH_SEGMENT_RE = re.compile(r"^(then|else|body|elif)\[(\d+)\]$")
+
+
+def parse_step_path_label(macro: UserMacro, spec: str) -> tuple[MacroStep | None, str]:
+    """Parse ``'2'`` or rehearsal paths like ``'2.then[1]'``, ``'2.elif[1][1]'``, ``'3.body[2]'``."""
+    raw = (spec or "").strip()
+    if not raw:
+        return None, ""
+    if raw.isdigit():
+        idx = int(raw)
+        if 1 <= idx <= len(macro.steps):
+            return macro.steps[idx - 1], str(idx)
+        return None, ""
+    tokens = raw.split(".")
+    if not tokens or not tokens[0].isdigit():
+        return None, ""
+    cur_idx = int(tokens[0]) - 1
+    if not (0 <= cur_idx < len(macro.steps)):
+        return None, ""
+    cur_step = macro.steps[cur_idx]
+    norm_parts = [str(cur_idx + 1)]
+    t_i = 1
+    while t_i < len(tokens):
+        seg = tokens[t_i].strip()
+        if seg.startswith("elif["):
+            m_elif = re.fullmatch(r"elif\[(\d+)\]\[(\d+)\]", seg)
+            if not m_elif:
+                return None, ""
+            br_num, child_num = int(m_elif.group(1)), int(m_elif.group(2))
+            if not (1 <= br_num <= len(cur_step.elif_branches)):
+                return None, ""
+            br_steps = list(cur_step.elif_branches[br_num - 1].get("steps") or [])
+            if not (1 <= child_num <= len(br_steps)):
+                return None, ""
+            cur_step = br_steps[child_num - 1]
+            norm_parts.append(f"elif[{br_num}][{child_num}]")
+            t_i += 1
+            continue
+        m = _PATH_SEGMENT_RE.match(seg)
+        if not m:
+            return None, ""
+        branch, child_num_str = m.group(1), m.group(2)
+        child_num = int(child_num_str)
+        if branch == "then":
+            children = cur_step.then_steps
+        elif branch == "else":
+            children = cur_step.else_steps
+        elif branch == "body":
+            children = cur_step.body_steps
+        else:
+            return None, ""
+        if not (1 <= child_num <= len(children)):
+            return None, ""
+        cur_step = children[child_num - 1]
+        norm_parts.append(f"{branch}[{child_num}]")
+        t_i += 1
+    return cur_step, ".".join(norm_parts)
+
+
 def insert_step_at_path(macro: UserMacro, list_path: tuple[Any, ...], step: MacroStep, *, index: int | None = None) -> UserMacro:
     target_list = _get_step_list_at_path(macro, list_path)
     if target_list is None:
@@ -286,14 +377,14 @@ def delete_step(macro: UserMacro, index: int) -> UserMacro:
     return macro
 
 
-def apply_step_edits(macro: UserMacro, index: int, updates: dict[str, Any]) -> UserMacro:
-    """Apply allowed scalar/list edits to a step in place and reindex the macro.
+def apply_step_edits_at_path(macro: UserMacro, step_path: tuple[Any, ...], updates: dict[str, Any]) -> UserMacro:
+    """Apply allowed scalar/list edits to a flat or nested step in place and reindex.
 
     Validation happens before mutation, so invalid input never leaves a step partially edited.
     """
-    if not 0 <= index < len(macro.steps):
+    step = get_step_at_path(macro, step_path)
+    if step is None:
         return macro
-    step = macro.steps[index]
     normalized: dict[str, Any] = {}
     for field_name, value in updates.items():
         if field_name not in _EDITABLE_STEP_FIELDS:
@@ -329,6 +420,11 @@ def apply_step_edits(macro: UserMacro, index: int, updates: dict[str, Any]) -> U
         setattr(step, field_name, value)
     macro.reindex()
     return macro
+
+
+def apply_step_edits(macro: UserMacro, index: int, updates: dict[str, Any]) -> UserMacro:
+    """Apply allowed scalar/list edits to a top-level step in place and reindex the macro."""
+    return apply_step_edits_at_path(macro, (index,), updates)
 
 
 def duplicate_macro(macro: UserMacro, *, new_name: str | None = None) -> UserMacro:

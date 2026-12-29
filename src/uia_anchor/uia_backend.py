@@ -53,6 +53,22 @@ class UIABackend(Protocol):
 _ROLE_SUFFIX_RE = re.compile(r"control$")
 _EDITABLE_ROLES = frozenset({"edit", "textfield", "axtextfield", "axtextarea", "combobox", "searchbox", "document"})
 _GENERIC_CONTAINER_ROLES = frozenset({"custom", "group", "pane", "document", "text", "unknown", ""})
+_CONTAINER_ROLES = frozenset(
+    {
+        "group",
+        "pane",
+        "dialog",
+        "window",
+        "toolbar",
+        "listitem",
+        "treeitem",
+        "dataitem",
+        "tab",
+        "region",
+        "custom",
+        "document",
+    }
+)
 _DPI_AWARENESS_SET = False
 _BULK_TLS = threading.local()
 _CONTROL_TYPE_ROLE_MAP: dict[int, str] = {
@@ -221,7 +237,7 @@ def _bulk_all_elements(
                 )
             except Exception:
                 continue
-        return out
+        return attach_container_context(out)
     except Exception:
         return None
 
@@ -271,6 +287,13 @@ def _enum_win32_children_fallback(
             role = next((r for k, r in class_role_map.items() if k in cls_low), "")
             if not role:
                 return True
+            if "button" in cls_low:
+                try:
+                    style = int(user32.GetWindowLongW(ch, -16))  # GWL_STYLE
+                    if (style & 0x0F) == 0x07:  # BS_GROUPBOX
+                        role = "group"
+                except Exception:
+                    pass
             rect = wintypes.RECT()
             if not user32.GetWindowRect(ch, ctypes.byref(rect)):
                 return True
@@ -302,7 +325,7 @@ def _enum_win32_children_fallback(
             return True
 
         user32.EnumChildWindows(ctypes.c_void_p(int(hwnd)), enum_proc(_cb), 0)
-        return out
+        return attach_container_context(out)
     except Exception:
         return []
 
@@ -601,6 +624,34 @@ class WindowsUIABackend:
             return None
         return min(hits, key=lambda item: item.bbox.area)
 
+    def _populate_parent_container(
+        self,
+        ctrl: Any,
+        element: UIElement,
+        *,
+        context: tuple[str, str] | None = None,
+    ) -> None:
+        if element.container_name or element.container_automation_id:
+            return
+        ctx = context if context is not None else self._window_context()
+        cur = ctrl
+        for _ in range(4):
+            parent = _safe_attr(cur, "GetParentControl", None)
+            if parent is None:
+                break
+            anc = self._element_from_control(parent, context=ctx)
+            if anc is None:
+                break
+            anc_role = normalize_role(anc.role)
+            if anc_role == "window":
+                break
+            if anc_role in _CONTAINER_ROLES and (anc.name or anc.automation_id) and not is_web_root_document(anc):
+                element.container_name = anc.name[:160]
+                element.container_role = anc_role[:48]
+                element.container_automation_id = anc.automation_id[:120]
+                return
+            cur = parent
+
     # ------------------------------------------------------------------ public backend API
     def probe_element_at_point(self, px: int, py: int) -> UIElement | None:
         try:
@@ -626,10 +677,13 @@ class WindowsUIABackend:
                     and focused_el.bbox.area > 0
                     and focused_el.bbox.contains(int(px), int(py), pad=2)
                 ):
+                    self._populate_parent_container(focused_ctrl, focused_el)
                     return focused_el
                 child_editable = self._find_editable_descendant_at_point(promoted_ctrl, int(px), int(py))
                 if child_editable is not None:
+                    self._populate_parent_container(promoted_ctrl, child_editable)
                     return child_editable
+            self._populate_parent_container(promoted_ctrl, promoted)
             return promoted
         except Exception:
             return None
@@ -712,7 +766,7 @@ class WindowsUIABackend:
             fb = _enum_win32_children_fallback(hwnd, context, max_elements=max_elements)
             if fb:
                 out.extend(fb)
-        return out
+        return attach_container_context(out)
 
     def search_elements(
         self,
@@ -890,6 +944,126 @@ def _role_ordinal_map(elements: list[UIElement], role: str) -> dict[tuple[Any, .
     return {_element_identity_key(el): idx for idx, el in enumerate(same, start=1)}
 
 
+def attach_container_context(elements: list[UIElement]) -> list[UIElement]:
+    """Attach the tightest enclosing named container metadata to each element in place."""
+    if not elements:
+        return elements
+    containers = [
+        c
+        for c in elements
+        if (c.name or c.automation_id)
+        and normalize_role(c.role) in _CONTAINER_ROLES
+        and c.bbox.area > 0
+        and not is_web_root_document(c)
+    ]
+    if not containers:
+        return elements
+    for el in elements:
+        if el.container_name or el.container_automation_id or el.bbox.area <= 0:
+            continue
+        cx, cy = el.bbox.center
+        enclosing = [
+            c
+            for c in containers
+            if c is not el
+            and c.bbox.area > el.bbox.area * 1.15
+            and c.bbox.contains(cx, cy, pad=2)
+            and c.bbox.contains(el.bbox.x, el.bbox.y, pad=8)
+        ]
+        if not enclosing:
+            continue
+        non_win = [c for c in enclosing if normalize_role(c.role) != "window"]
+        pool = non_win if non_win else enclosing
+        best = min(pool, key=lambda c: c.bbox.area)
+        el.container_name = best.name[:160]
+        el.container_role = normalize_role(best.role)[:48]
+        el.container_automation_id = best.automation_id[:120]
+    return elements
+
+
+def score_anchor_breakdown(
+    anchor: UIAElementAnchor,
+    element: UIElement,
+    *,
+    click_x: int = 0,
+    click_y: int = 0,
+    candidate_ordinal: int = 0,
+    allow_opposite_polarity: bool = False,
+    expected_point: tuple[int, int] | None = None,
+) -> dict[str, float]:
+    """Return component-by-component scoring details for matching a live control to an anchor."""
+    parts: dict[str, float] = {}
+    if anchor.runtime_id and element.runtime_id:
+        parts["runtime_id"] = 64.0 if anchor.runtime_id == element.runtime_id else -8.0
+    if anchor.automation_id and element.automation_id:
+        if anchor.automation_id == element.automation_id:
+            parts["automation_id"] = 52.0
+        elif normalize_text(anchor.automation_id) == normalize_text(element.automation_id):
+            parts["automation_id"] = 44.0
+    anchor_role = normalize_role(anchor.role)
+    elem_role = normalize_role(element.role)
+    if anchor_role and elem_role:
+        parts["role"] = 18.0 if anchor_role == elem_role else -10.0
+    a_name = normalize_text(anchor.name)
+    e_name = normalize_text(element.name)
+    if a_name and e_name:
+        if not allow_opposite_polarity and has_opposite_polarity(anchor.name, element.name):
+            parts["name"] = -120.0
+        elif a_name == e_name:
+            parts["name"] = 38.0
+        elif (a_fam := compute_family_key(anchor.name)) and a_fam == compute_family_key(element.name):
+            parts["name"] = 34.0
+        elif a_name in e_name or e_name in a_name:
+            parts["name"] = 20.0
+        else:
+            a_tokens = tokenize(anchor.name)
+            e_tokens = tokenize(element.name)
+            if a_tokens and e_tokens:
+                overlap = len(a_tokens & e_tokens) / len(a_tokens | e_tokens)
+                parts["name"] = 26.0 * overlap
+    if anchor.class_name and element.class_name and anchor.class_name == element.class_name:
+        parts["class_name"] = 12.0
+    if anchor.control_type_id and element.control_type_id and anchor.control_type_id == element.control_type_id:
+        parts["control_type_id"] = 8.0
+    if anchor.container_automation_id and element.container_automation_id:
+        if normalize_text(anchor.container_automation_id) == normalize_text(element.container_automation_id):
+            parts["container_automation_id"] = 22.0
+        else:
+            parts["container_automation_id"] = -14.0
+    if anchor.container_name and element.container_name:
+        ac = normalize_text(anchor.container_name)
+        ec = normalize_text(element.container_name)
+        if has_opposite_polarity(anchor.container_name, element.container_name):
+            parts["container_name"] = -35.0
+        elif ac == ec:
+            parts["container_name"] = 24.0
+        elif ac in ec or ec in ac:
+            parts["container_name"] = 12.0
+        else:
+            parts["container_name"] = -12.0
+    if anchor.role_ordinal > 0 and candidate_ordinal > 0:
+        if candidate_ordinal == anchor.role_ordinal:
+            parts["role_ordinal"] = 16.0
+        else:
+            parts["role_ordinal"] = -min(12.0, 3.0 * abs(candidate_ordinal - anchor.role_ordinal))
+    if expected_point is not None and element.bbox.area > 0:
+        dist = element.bbox.distance_to(int(expected_point[0]), int(expected_point[1]))
+        parts["geometry"] = max(0.0, 8.0 - min(8.0, dist / 180.0))
+    elif anchor.bbox.area > 0 and element.bbox.area > 0 and anchor.bbox.contains(click_x, click_y, pad=24):
+        if element.bbox.contains(click_x, click_y, pad=32):
+            parts["geometry"] = 10.0
+    elif anchor.bbox.area > 0 and element.bbox.area > 0:
+        # Nearby geometry helps distinguish repeated toolbar controls but never dominates semantics.
+        dist = anchor.bbox.distance_to(*element.bbox.center)
+        parts["geometry"] = max(0.0, 8.0 - min(8.0, dist / 180.0))
+    if anchor.app_name and element.app_name and normalize_text(anchor.app_name) == normalize_text(element.app_name):
+        parts["app_name"] = 3.0
+    if anchor.window_title and element.window_title and normalize_text(anchor.window_title) == normalize_text(element.window_title):
+        parts["window_title"] = 3.0
+    parts["total"] = sum(parts.values())
+    return parts
+
+
 def score_anchor_candidate(
     anchor: UIAElementAnchor,
     element: UIElement,
@@ -901,65 +1075,80 @@ def score_anchor_candidate(
     expected_point: tuple[int, int] | None = None,
 ) -> float:
     """Rank a live control against a recorded anchor; higher is better."""
-    score = 0.0
-    if anchor.runtime_id and element.runtime_id:
-        if anchor.runtime_id == element.runtime_id:
-            score += 64.0
-        else:
-            score -= 8.0
-    if anchor.automation_id and element.automation_id:
-        if anchor.automation_id == element.automation_id:
-            score += 52.0
-        elif normalize_text(anchor.automation_id) == normalize_text(element.automation_id):
-            score += 44.0
-    anchor_role = normalize_role(anchor.role)
-    elem_role = normalize_role(element.role)
-    if anchor_role and elem_role:
-        if anchor_role == elem_role:
-            score += 18.0
-        else:
-            score -= 10.0
-    a_name = normalize_text(anchor.name)
-    e_name = normalize_text(element.name)
-    if a_name and e_name:
-        if not allow_opposite_polarity and has_opposite_polarity(anchor.name, element.name):
-            score -= 120.0
-        elif a_name == e_name:
-            score += 38.0
-        elif (a_fam := compute_family_key(anchor.name)) and a_fam == compute_family_key(element.name):
-            score += 34.0
-        elif a_name in e_name or e_name in a_name:
-            score += 20.0
-        else:
-            a_tokens = tokenize(anchor.name)
-            e_tokens = tokenize(element.name)
-            if a_tokens and e_tokens:
-                overlap = len(a_tokens & e_tokens) / len(a_tokens | e_tokens)
-                score += 26.0 * overlap
-    if anchor.class_name and element.class_name and anchor.class_name == element.class_name:
-        score += 12.0
-    if anchor.control_type_id and element.control_type_id and anchor.control_type_id == element.control_type_id:
-        score += 8.0
-    if anchor.role_ordinal > 0 and candidate_ordinal > 0:
-        if candidate_ordinal == anchor.role_ordinal:
-            score += 16.0
-        else:
-            score -= min(12.0, 3.0 * abs(candidate_ordinal - anchor.role_ordinal))
-    if expected_point is not None and element.bbox.area > 0:
-        dist = element.bbox.distance_to(int(expected_point[0]), int(expected_point[1]))
-        score += max(0.0, 8.0 - min(8.0, dist / 180.0))
-    elif anchor.bbox.area > 0 and element.bbox.area > 0 and anchor.bbox.contains(click_x, click_y, pad=24):
-        if element.bbox.contains(click_x, click_y, pad=32):
-            score += 10.0
-    elif anchor.bbox.area > 0 and element.bbox.area > 0:
-        # Nearby geometry helps distinguish repeated toolbar controls but never dominates semantics.
-        dist = anchor.bbox.distance_to(*element.bbox.center)
-        score += max(0.0, 8.0 - min(8.0, dist / 180.0))
-    if anchor.app_name and element.app_name and normalize_text(anchor.app_name) == normalize_text(element.app_name):
-        score += 3.0
-    if anchor.window_title and element.window_title and normalize_text(anchor.window_title) == normalize_text(element.window_title):
-        score += 3.0
-    return score
+    return score_anchor_breakdown(
+        anchor,
+        element,
+        click_x=click_x,
+        click_y=click_y,
+        candidate_ordinal=candidate_ordinal,
+        allow_opposite_polarity=allow_opposite_polarity,
+        expected_point=expected_point,
+    )["total"]
+
+
+def score_candidates_with_ordinals(
+    backend: UIABackend | None,
+    anchor: UIAElementAnchor,
+    candidates: list[UIElement],
+    *,
+    click_x: int = 0,
+    click_y: int = 0,
+    expected_point: tuple[int, int] | None = None,
+    full_pool: list[UIElement] | None = None,
+) -> list[tuple[float, UIElement, dict[str, float]]]:
+    """Score and sort candidates descending while consistently applying ``role_ordinal``."""
+    if not candidates:
+        return []
+    ordinal_map: dict[tuple[Any, ...], int] = {}
+    if anchor.role_ordinal > 0 and anchor.role:
+        ordinal_source = full_pool
+        if ordinal_source is None:
+            if backend is not None and len(candidates) > 1:
+                try:
+                    ordinal_source = backend.all_elements()
+                except Exception:
+                    ordinal_source = candidates
+            else:
+                ordinal_source = candidates
+        ordinal_map = _role_ordinal_map(ordinal_source, anchor.role)
+    scored: list[tuple[float, UIElement, dict[str, float]]] = []
+    for el in candidates:
+        cand_ord = ordinal_map.get(_element_identity_key(el), 0) if ordinal_map else 0
+        bd = score_anchor_breakdown(
+            anchor,
+            el,
+            click_x=click_x,
+            click_y=click_y,
+            candidate_ordinal=cand_ord,
+            expected_point=expected_point,
+        )
+        scored.append((float(bd["total"]), el, bd))
+    scored.sort(key=lambda item: -item[0])
+    return scored
+
+
+def is_ambiguous_resolution(
+    anchor: UIAElementAnchor,
+    scored_candidates: list[tuple[float, UIElement]],
+    *,
+    min_score: float = 28.0,
+    margin: float = 4.0,
+) -> bool:
+    """Return True when two distinct live controls tie closely above ``min_score``."""
+    _ = anchor
+    qualifying = sorted(
+        [(float(sc), el) for sc, el in scored_candidates if float(sc) >= float(min_score)],
+        key=lambda item: -item[0],
+    )
+    if len(qualifying) < 2:
+        return False
+    top_score, top_el = qualifying[0]
+    top_key = _element_identity_key(top_el)
+    for sec_score, sec_el in qualifying[1:]:
+        if _element_identity_key(sec_el) == top_key:
+            continue
+        return (top_score - sec_score) < float(margin)
+    return False
 
 
 def resolve_anchor_live(
@@ -979,6 +1168,10 @@ def resolve_anchor_live(
     full_pool: list[UIElement] | None = list(elements) if elements is not None else None
     if elements is not None:
         candidates = list(elements)
+        if any(not (c.container_name or c.container_automation_id) for c in candidates) and any(
+            normalize_role(e.role) in _CONTAINER_ROLES for e in candidates
+        ):
+            attach_container_context(candidates)
     else:
         queries: list[str] = []
         if anchor.name:
@@ -1033,6 +1226,25 @@ def resolve_anchor_live(
                             seen.add(key)
                             raw_candidates.append(el)
         candidates = raw_candidates
+        if (anchor.container_name or anchor.container_automation_id) and any(
+            not (c.container_name or c.container_automation_id) for c in candidates
+        ):
+            if full_pool is None:
+                try:
+                    full_pool = backend.all_elements()
+                except Exception:
+                    full_pool = list(candidates)
+            attach_container_context(full_pool)
+            ctx_map = {
+                _element_identity_key(el): (el.container_name, el.container_role, el.container_automation_id)
+                for el in full_pool
+                if el.container_name or el.container_automation_id
+            }
+            for cand in candidates:
+                if not (cand.container_name or cand.container_automation_id):
+                    meta = ctx_map.get(_element_identity_key(cand))
+                    if meta:
+                        cand.container_name, cand.container_role, cand.container_automation_id = meta
 
     ordinal_map: dict[tuple[Any, ...], int] = {}
     if anchor.role_ordinal > 0 and anchor.role:
