@@ -27,18 +27,20 @@ Rebuild the executable in a clean Windows venv that has Python 3.10–3.13:
 
 ```powershell
 python -m venv .venv-build
-.venv-build\Scripts\python.exe -m pip install -e ".[vision]" pyinstaller
+.venv-build\Scripts\python.exe -m pip install -e ".[vision,excel,packaging]"
 powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1
 ```
 
-Smoke-check the frozen executable:
+Smoke-check both frozen executables:
 
 ```powershell
-.\dist\UIAAnchor.exe --smoke-test .\smoke.json
-# smoke.json should contain ok=true, frozen=true, ocr.available=true, image.available=true, live_uia.ok=true
+.\dist\UIAAnchor.exe --smoke-test .\smoke-gui.json
+.\dist\UIAAnchorCLI.exe --smoke-test .\smoke-cli.json
+# smoke-gui.json: ok=true, frozen=true, ocr.available=true, image.available=true, excel.available=true, live_uia.ok=true
+# smoke-cli.json: ok=true, frozen=true, tkinter_loaded=false
 ```
 
-Attach the three files to the GitHub Release. The executable is currently unsigned, so the release notes and README mention the Windows SmartScreen prompt.
+Pushing a `v*` tag publishes the Release automatically (two executables, wheel, sdist, and `SHA256SUMS.txt`). The executables are currently unsigned, so the release notes and README mention the Windows SmartScreen prompt.
 
 ## 2. PyPI
 
@@ -77,20 +79,20 @@ Once published, update README to mention `pip install uia-anchor`.
 A ready-to-submit portable package manifest is included at:
 
 ```text
-packaging/winget/manifests/m/minhchi002/UIAAnchor/0.6.0/
+packaging/winget/manifests/m/minhchi002/UIAAnchor/0.7.0/
   minhchi002.UIAAnchor.yaml
   minhchi002.UIAAnchor.installer.yaml
   minhchi002.UIAAnchor.locale.en-US.yaml
 ```
 
-It references the `UIAAnchor.exe` Release asset and its SHA-256:
+It references the v0.7.0 `UIAAnchor.exe` Release asset and its SHA-256:
 
-`EF8EE3ED686A87D5907B0A6FB0F21FA222EFD228A7B9E0BFAAECB42283472FC7`
+`8167600E23780E5B8628054D7B0910BD3D290B76DC62CB3ECFE1CC75D1E4BDAB`
 
 Submission steps (requires a GitHub account and `winget` tools):
 
 1. Fork `microsoft/winget-pkgs`.
-2. Copy the `manifests/m/minhchi002/UIAAnchor/0.6.0/` folder into the fork at the same path.
+2. Copy the `manifests/m/minhchi002/UIAAnchor/0.7.0/` folder into the fork at the same path.
 3. Validate with `winget validate --manifest <path>` and `winget install --manifest <path>`.
 4. Open a Pull Request against `microsoft/winget-pkgs`.
 

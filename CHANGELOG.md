@@ -8,10 +8,6 @@
 - **Self-Healing Locators (`self_heal.py`):** after a successful OCR/image/VLM fallback match, re-probes UIA at the resolved point and safely persists updated UIA anchors (`anchor_self_healed`) when role compatibility, polarity, container-size, and confidence gates pass; `--self-heal` / `--no-self-heal`.
 - **Headless Architecture & Task Scheduler (`headless.py`):** `engine`, `cli`, and `headless` never import `tkinter`. Added `--headless`, `--quiet`, `--log-file`, `--json-output`, per-store `.run.lock` with dead-PID recovery, `export-exe` (optional PyInstaller), `export-schedule` (`.cmd`/`.ps1`/`.xml`), dual `UIAAnchor.exe` + `UIAAnchorCLI.exe` build script (`packaging/build_exe.ps1`), `packaging/headless_entry.py`, and `docs/task_scheduler_sample.xml`.
 - GUI block controls (`+ If/Else`, `+ Loop`, `+ Data/Var`), indented nested view in `gui_logic.py`, `Self-heal` / `Local VLM` checkboxes, and `samples/data-driven-csv-demo.json` + `samples/customers-sample.csv`.
-
-## Unreleased
-
-### Added
 - **Opposite-polarity target guard:** whole-word English/Vietnamese polarity matching (`has_opposite_polarity`) rejects opposite controls (`Like`/`Dislike`, `Like`/`Unlike`, `Mute`/`Unmute`, `Thích`/`Bỏ thích`, `Expand`/`Collapse`, etc.) during anchor resolution while allowing polarity flips during post-condition checks when `runtime_id` matches.
 - **Role-ordinal tie-breaking:** `resolve_anchor_live` now uses recorded `anchor.role_ordinal` in visual reading order to distinguish repeated identical controls even after moving across monitors.
 - **Safe interior click aiming & motion settle:** captures `anchor.click_rel` (for wide controls) and avoids smaller overlapping siblings inside containers via `safe_click_point`; re-probes moving targets briefly before clicking (`target_settled` event).
@@ -21,7 +17,7 @@
 - Exposed `clear_first` and Unicode paste checkbox in the GUI, `--paste-text` / `--strict-window` in CLI (`replay`, `resume`, `export-script`) and `macro_to_python_script`, and validation rules for `clear_first` and `click_rel`.
 - README status badges (CI, latest release, downloads, license, Python).
 - `samples/` with three importable macro templates (`search-demo`, `profile-form-demo`, `ocr-fallback-demo`) and usage README.
-- Portable WinGet package manifest under `packaging/winget/manifests/m/minhchi002/UIAAnchor/0.6.0/` (with SHA-256 of `UIAAnchor.exe`).
+- Portable WinGet package manifest under `packaging/winget/manifests/m/minhchi002/UIAAnchor/0.7.0/` (with SHA-256 of `UIAAnchor.exe`).
 - Launch kit in `docs/launch/`: Reddit/Show HN/Dev.to posts (English) and Facebook/Viblo posts (Vietnamese).
 - `docs/PUBLISHING.md` covering GitHub Release assets, PyPI token/trusted-publishing instructions, and WinGet submission steps.
 

@@ -14,7 +14,7 @@
 
 UIAAnchor is a standalone Windows macro recorder and replayer that anchors every recorded action to **Microsoft UI Automation (UIA)** semantics instead of relying only on raw screen coordinates. During playback it locates the live control again, checks state transitions such as `pressed=on/off`, and automatically relocates or pauses when the UI layout shifts.
 
-> This is an independent, local-only project. It has no AI service integration, no API keys, no telemetry, and makes no network calls.
+> This is an independent, local-only project. It has no cloud AI service integration, no API keys, no telemetry, and makes no network calls. The optional local VLM fallback runs offline with local model files only.
 
 **Version:** 0.7.0 · **License:** MIT · **Platform:** Windows 10/11 · **Python:** 3.10+
 
@@ -109,7 +109,7 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 
 - **Drag-and-drop macro manager GUI (v0.3+):** `uia-anchor gui` opens a Tkinter window where you can search/filter macros, drag steps to reorder them (auto-saved on drop), move/duplicate/delete/edit steps (double-click a step), undo/redo edits (`Ctrl+Z` / `Ctrl+Y`), duplicate macros, validate, record, dry-run, replay, resume, adapt anchors, import/export JSON, and export a standalone Python replay script.
 - **Standalone Python script export (v0.5):** `uia-anchor export-script NAME PATH` generates a runnable `.py` file embedding the macro and replay policy; the GUI has an **Export .py** button.
-- `doctor`: checks environment, dependencies, DPI awareness, optional OCR/image fallback status, store health, paused state, and live UIA availability.
+- `doctor`: checks environment, dependencies, DPI awareness, optional OCR/image/local-VLM fallback status, Excel availability, store health, paused state, and live UIA availability.
 - `inspect`: read-only inspection of the focused control, a screen point, or a UIA search query.
 - `validate`: validates a saved macro before replay (unknown actions, missing text/keys, zero scroll delta, sensitive steps, negative delays).
 - `export` / `import`: share macros as JSON files.
@@ -798,7 +798,7 @@ Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `target_settled
 - **Sensitive steps cannot be replayed:** if an imported macro contains a step or anchor marked `sensitive` or `is_password`, replay fails with `sensitive_step_not_replayable`.
 - **No typed text in replay logs:** log entries record action names, counts, points, scores, and timing metadata; not the typed string.
 - **Diagnostics mask values:** `doctor` and `inspect` only expose toggle states (`pressed=on/off`), not arbitrary text values.
-- **Local-only and key-free:** no AI provider, API keys, environment credentials, telemetry, or network calls exist in the runtime. The optional OCR fallback uses only the offline Windows OCR engine (`winocr`) on a local screenshot crop; image-template fallback uses local `Pillow` + `numpy` math only. Screenshot/template capture happens only for non-sensitive click steps after the sensitive-field guard passes.
+- **Local-only and key-free:** no cloud AI provider, API keys, environment credentials, telemetry, or network calls exist in the runtime. The optional OCR fallback uses only the offline Windows OCR engine (`winocr`) on a local screenshot crop; image-template fallback uses local `Pillow` + `numpy` math only; the optional VLM fallback accepts local model files only (URLs rejected, SHA-256 verification supported). Screenshot/template capture happens only for non-sensitive click steps after the sensitive-field guard passes, and sensitive UI regions are masked in memory before local VLM inference.
 - **Local-only storage:** macro JSON files are stored in plaintext by default; protect your user profile/disk accordingly. `.env` and key files are excluded by `.gitignore`.
 - **Review imported macros:** a macro is a sequence of input actions. Import macros only from sources you trust.
 - **Privilege boundary:** UIAAnchor does not bypass Windows security controls. Elevated apps require an elevated process; UIPI restrictions still apply.
@@ -818,7 +818,8 @@ Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `target_settled
 - OCR fallback is optional (needs the `[ocr]` extra on Windows) and uses Windows OCR, which works best on clearly rendered text; OCR quality depends on font size, contrast, language pack, and DPI.
 - Image-template fallback is optional (needs `[image]`: Pillow + numpy). It is grayscale normalized cross-correlation, not rotation/scale invariant and not AI vision: it works best for stable icons/small UI regions under the same theme/DPI/scale. Matching searches within 600 px of the recorded location; very large scale changes, animations, or strong lighting/theme changes may reduce match scores.
 - If OCR and image matching are unavailable or find nothing, coordinate-only anchors are used when UIA identity is unavailable.
-- The Tkinter GUI is Windows-desktop friendly; headless sessions should use the CLI/API.
+- Local VLM fallback is opt-in and requires the user to supply a compatible local model file/directory and optional runtime extra; no model weights are bundled with UIAAnchor. Inference speed and quality depend on the chosen model, quantization, image size, and CPU/GPU hardware.
+- The Tkinter GUI is Windows-desktop friendly; headless sessions should use the CLI/API (`--headless` or `UIAAnchorCLI.exe`).
 
 ---
 
