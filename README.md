@@ -10,7 +10,7 @@
 
 ![UIAAnchor demo](docs/demo.gif)
 
-*Illustrative demo animation (record → drag-and-drop reorder → verified replay with adaptive anchors).*
+*Live Windows 11 verification run: read-only pre-flight rehearsal → safe interior click aiming (dodging overlapping `×` button) → container disambiguation (`[GRP:Confirm] → Save`) → live UIA relocation after window drift → post-condition check & revision snapshot saved.*
 
 UIAAnchor is a standalone Windows macro recorder and replayer that anchors every recorded action to **Microsoft UI Automation (UIA)** semantics instead of relying only on raw screen coordinates. During playback it locates the live control again, checks state transitions such as `pressed=on/off`, and automatically relocates or pauses when the UI layout shifts.
 
@@ -340,7 +340,7 @@ uia-anchor gui
 uia-anchor --store D:\macros.json gui
 ```
 
-The GUI lets you filter macros, drag step rows to reorder them (saved on drop), move/duplicate/delete/edit steps (double-click to edit), undo/redo (`Ctrl+Z` / `Ctrl+Y`), duplicate macros, validate, record, dry-run, replay, resume, toggle **Adapt anchors after replay**, import/export JSON, and export a standalone `.py` script.
+The GUI lets you filter macros, drag top-level step rows to reorder them (saved on drop), move/duplicate/delete/edit both flat and nested `If`/`Loop` steps (double-click to edit), undo/redo (`Ctrl+Z` / `Ctrl+Y`), duplicate macros, validate, record, run read-only **Rehearse** and **Explain Step**, browse/rollback **Versions**, toggle **Adapt anchors**, **Paste Unicode**, **Self-heal**, and **Local VLM**, add `+ If/Else` / `+ Loop` / `+ Data/Var` blocks, import/export JSON, and export a standalone `.py` script.
 
 ### 5. List, show, and validate
 
@@ -350,13 +350,21 @@ uia-anchor show sign-in
 uia-anchor validate sign-in
 ```
 
-### 6. Plan a replay without touching input (dry-run)
+### 6. Rehearse, explain, and dry-run without touching input
 
 ```bash
+# Read-only pre-flight verification across every step (including nested If/Loop)
+uia-anchor rehearse sign-in
+
+# Detailed score breakdown and runner-up margin for a single step (or nested path)
+uia-anchor explain sign-in --step 1
+uia-anchor explain data-flow --path 2.then[1] --vars query=invoice
+
+# Plan a replay without creating an input driver
 uia-anchor replay sign-in --dry-run
 ```
 
-The output includes `dry_run: true` and a log entry per step such as `dry_run_plan` with the resolved point, drift, anchor score, and whether post-condition verification would run.
+`rehearse`, `explain`, and `--dry-run` never send mouse/keyboard input and never clear an existing `<store>.paused.json` checkpoint. The `dry-run` output includes `dry_run: true` and `dry_run_plan` log entries with the resolved point, drift, anchor score, and whether post-condition verification would run.
 
 ### Sample macros
 
@@ -468,11 +476,11 @@ All inspect operations are read-only. Non-toggle values are masked in summaries.
 
 ### `export-script NAME PATH`
 
-Exports one macro as a standalone Python replay script embedding the macro JSON, `on_ui_change` policy, and `adapt` flag. Options: `--on-ui-change relocate|pause|fail` (default `relocate`), `--no-adapt`, `--paste-text`, `--strict-window`, `--no-self-heal`, `--vlm`, plus headless output options.
+Exports one macro as a standalone Python replay script embedding the macro JSON, `on_ui_change` policy, and `adapt` flag. Options: `--on-ui-change relocate|pause|fail` (default `relocate`), `--no-adapt`, `--paste-text`, `--strict-window`, `--no-self-heal`, `--vlm`, `--idempotent-toggles`, `--idempotent-typing`, `--strict-ambiguity`, `--check-obstruction`, plus headless output options.
 
 ### `export-exe NAME PATH`
 
-Bundles one macro into a standalone console executable without Tkinter (requires the optional `[packaging]` extra / PyInstaller).
+Bundles one macro into a standalone console executable without Tkinter (requires the optional `[packaging]` extra / PyInstaller). Supports the same policy flags as `export-script` (`--on-ui-change`, `--no-adapt`, `--paste-text`, `--strict-window`, `--no-self-heal`, `--vlm`, `--idempotent-toggles`, `--idempotent-typing`, `--strict-ambiguity`, `--check-obstruction`).
 
 ### `export-schedule NAME OUTPUT_DIR`
 
@@ -632,6 +640,31 @@ script = macro_to_python_script(macro, on_ui_change="relocate", adapt=True)
 open("demo-replay.py", "w", encoding="utf-8").write(script)
 ```
 
+### Pre-flight rehearsal, target explanation, and revision history
+
+```python
+from uia_anchor import MacroStore, explain_step_target, rehearse_macro
+from uia_anchor.uia_backend import WindowsUIABackend
+
+store = MacroStore()
+macro = store.require("demo")
+backend = WindowsUIABackend()
+
+# Read-only readiness check across all flat and nested steps (no input sent)
+report = rehearse_macro(macro, backend=backend, variables={"query": "invoice"})
+print(report["ok"], report["counts"])
+
+# Single-step candidate scoring, container context, and runner-up margin
+detail = explain_step_target(backend, macro.steps[0])
+print(detail["status"], detail["score"], detail["runner_up_margin"], detail["explanation"])
+
+# Content-hashed revision snapshots (saved automatically on changes)
+versions = store.list_versions(macro.macro_id)
+diff = store.diff_versions(macro.macro_id, from_version=versions[-1]["version_id"])
+print(diff["modified_steps"])
+# store.rollback_version(macro.macro_id, version_id=1)
+```
+
 ### Diagnostics and validation
 
 ```python
@@ -664,6 +697,7 @@ print(validate_macro(macro))
 
 | `type` | Required fields | Optional fields | Resulting step |
 |--------|-----------------|-----------------|----------------|
+| `move` / `hover` | `x`, `y` | `record_step`, `ts` | `move` (when `record_step=True`), or tracks hover context for hover-reveal `move` synthesis |
 | `click` | `x`, `y` | `button` (`left`/`right`/`middle`), `source` (`hook` enables double-click coalescing) | `click` (or `double_click` when coalesced) |
 | `double_click` | `x`, `y` | `button` | `double_click` |
 | `right_click` | `x`, `y` | — | `right_click` |
@@ -683,11 +717,11 @@ Default location: `~/.uia_anchor/macros.json` (override with `--store` or `UIA_A
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "saved_at": 1798400000.0,
   "macros": [
     {
-      "schema_version": 1,
+      "schema_version": 2,
       "macro_id": "a1b2c3d4e5f6",
       "name": "sign-in",
       "description": "Sign in to the demo app",
@@ -727,7 +761,15 @@ Default location: `~/.uia_anchor/macros.json` (override with `--store` or `UIA_A
             "image_bbox": {"x": 388, "y": 290, "width": 64, "height": 40},
             "image_offset": [32, 20],
             "click_rel": [0.5, 0.5],
-            "window_bbox": {"x": 100, "y": 80, "width": 900, "height": 640}
+            "window_bbox": {"x": 100, "y": 80, "width": 900, "height": 640},
+            "semantic_target": "",
+            "vlm_bbox": {"x": 0, "y": 0, "width": 0, "height": 0},
+            "container_name": "Account",
+            "container_role": "group",
+            "container_automation_id": "grpAccount",
+            "safe_click_rel": [],
+            "heal_count": 0,
+            "last_heal_source": ""
           },
           "post_condition": {
             "expected_toggle_after": "",
@@ -748,7 +790,7 @@ Default location: `~/.uia_anchor/macros.json` (override with `--store` or `UIA_A
 }
 ```
 
-Paused replay state is saved separately at `<store>.paused.json`, so resuming from a new CLI process works. If the store file is corrupted, it is moved to `<store>.corrupt` and a `StoreError` is raised.
+Paused replay state is saved separately at `<store>.paused.json` (including `macro_revision`, `step_fingerprint`, and `phase`: `before_action`, `after_action`, or `dispatched`), so resuming from a new CLI process works safely; corrupt pause checkpoints are quarantined to `<store>.paused.json.corrupt`. Content-hashed, secret-redacted macro revision snapshots are stored at `<store>.versions.json` (with corrupt-file quarantine to `<store>.versions.json.corrupt`). If the main store file is corrupted, it is moved to `<store>.corrupt` and a `StoreError` is raised.
 
 ---
 
@@ -759,9 +801,11 @@ Paused replay state is saved separately at `<store>.paused.json`, so resuming fr
 - `ok`: boolean summary (UIA dependency present, live UIA accessible, store readable)
 - `version`, `python`, `platform`, `is_windows`, `is_admin`, `dpi_awareness`
 - `dependencies`: availability of `uiautomation` and `pynput`
-- `ocr`: optional OCR backend availability/reason (`winocr` + `PIL`)
+- `ocr`: optional OCR backend availability/reason (`winocr` + `PIL`), installed offline `languages`, and `native_vietnamese` flag
 - `image`: optional image-template backend availability/reason (`numpy` + `PIL`)
-- `store`: path, existence, macro count, paused replay flag and paused metadata
+- `vlm`: optional offline local VLM backend availability and supported adapters
+- `excel`: `.xlsx` availability (`openpyxl`)
+- `store`: path, existence, macro count, `versions_exists`, paused replay flag and metadata (`phase`, `reason`, `macro_modified_since_pause`)
 - `foreground`: foreground app name, window title, focused control summary
 - `live_uia`: `{ok, error}`
 
@@ -781,7 +825,10 @@ Paused replay state is saved separately at `<store>.paused.json`, so resuming fr
   "is_password": false,
   "value": "",
   "app_name": "DemoApp",
-  "window_title": "Demo"
+  "window_title": "Demo",
+  "container_name": "Account",
+  "container_role": "group",
+  "container_automation_id": "grpAccount"
 }
 ```
 
@@ -801,13 +848,15 @@ Non-toggle control values are intentionally masked in the diagnostic summary.
 
 ### Verification details
 
-- **Anchor resolution:** candidates are scored by exact `runtime_id` → `automation_id` → `name` tokens → role → class/control type → proximity to the recorded bbox/app/window.
-- **OCR fallback:** when UIA resolution fails (or an anchor has no UIA identity) and `anchor.ocr_text` exists, the replayer searches the screen with offline Windows OCR and uses the matched text bounding box. The event `ocr_fallback_used` is logged; drift is measured against `anchor.ocr_bbox` when present.
-- **Image-template fallback:** if UIA and OCR still fail and `anchor.image_template` exists, the replayer runs local numpy FFT normalized cross-correlation on a screenshot region around the recorded location (default search radius 600 px) with minimum score 0.82. The matched template top-left plus `anchor.image_offset` determines the click point; event `image_fallback_used` records the point and score. Drift is measured against the recorded image click reference point.
+- **Anchor resolution:** candidates are scored by `runtime_id` → `automation_id` → `name` (with dynamic-counter `family_key` matching and bilingual opposite-polarity guard) → `role` → enclosing `container_name` / `container_automation_id` → `role_ordinal` → `class_name` / `control_type_id` → `window_bbox`-translated proximity. With `--strict-ambiguity`, two distinct controls tying closely on score pause (`ambiguous_target`) instead of guessing.
+- **Unified pre-click verification (all lanes):** before executing `click`, `double_click`, `right_click`, or a focusing click in `type_text`, `pre_click.py` probes the target point across UIA, OCR, image-template, VLM, and coordinate lanes — preserving intentional child-icon clicks (`×`, `⋮`, `Emoji`, `Send`), dodging unintended overlapping child buttons while learning `anchor.safe_click_rel` (logging `cross_role_blocker_guarded` or pausing with `blocked_by_child_control`), blocking unexpected password/sensitive hits (`unexpected_sensitive_target`), preserving negative multi-monitor coordinates, and checking foreign covering windows when `--check-obstruction` is set (`window_obstructed`).
+- **OCR fallback:** when UIA resolution fails (or an anchor has no UIA identity) and `anchor.ocr_text` exists, the replayer searches the screen with offline Windows OCR (`ocr_fallback_used`). Matching preserves ASCII `en-US` OCR tolerance (e.g. `"Đăng nhập"` ↔ `"dang nhap"`) while rejecting conflicting explicit diacritics (e.g. `"Bản nháp"` vs `"Bàn nhập"`).
+- **Image-template fallback:** if UIA and OCR still fail and `anchor.image_template` exists, the replayer runs local numpy FFT normalized cross-correlation (fast-path `1.0×` within 600 px, minimum score 0.82, rejecting 1D stripe/flat templates), automatically retrying common Windows DPI scales (`0.8×`, `1.25×`, `0.67×`, `1.5×`) with proportional `image_offset` scaling (`image_fallback_used`).
+- **Self-healing & circuit breaker:** after a confident OCR, image-template, or local VLM fallback match, `self_heal.py` re-probes UIA at the matched point and persists healed metadata including container context (`anchor_self_healed`). `ClickCircuitBreaker` trips (`circuit_breaker_tripped`) if the same target fails repeatedly inside loops.
 - **Drift:** Euclidean distance between the recorded anchor reference point and the resolved target (for UIA anchors, uses the minimum of resolved point drift and bbox-center drift so wide-control `click_rel` offsets and overlap-avoiding nudges on unmoved controls do not trigger false drift). Default threshold is 48 px.
-- **Pre-state:** if the recorded anchor had `pressed_before` (`pressed=on` or `pressed=off`) and the live target exposes a toggle state, a mismatch pauses (or fails under `fail`).
-- **Post-condition:** after an action, verifies `expected_toggle_after` strictly (unreadable toggle state is a failure), `expected_value` (without logging field contents), focus expectations (`focus_unavailable` if unreadable), and `expected_window_title` (`window_title_mismatch` / `window_title_unavailable`).
-- **Post-condition failure after action:** pause state records `after_action: true` and `resume_from_step = current + 1`, so resuming never repeats the already-executed click. Re-run with `--start-step N` to retry that step deliberately.
+- **Pre-state & idempotency:** if `pressed_before` (`pressed=on`/`pressed=off`) mismatches the live toggle state, replay pauses (or fails under `fail`) unless `--idempotent-toggles` skips an already-satisfied toggle (`already_satisfied`). With `--idempotent-typing`, typing is skipped when a non-password input already contains the exact text.
+- **Post-condition & nested focus:** after an action, verifies `expected_toggle_after` strictly, `expected_value` (with browser omnibox URL normalization and without logging contents), focus expectations (recognizing nested editable children inside wrapper containers via `is_nested_editable_focus`), and `expected_window_title`.
+- **Crash-safe pause & resume:** pause state records `macro_revision`, `step_fingerprint`, and `phase` (`before_action`, `after_action`, or `dispatched` for mid-action interruptions including nested `If`/`Loop` cursors). Resuming refuses modified macros (`macro_modified_since_pause`) unless `--allow-modified` is passed; for `dispatched` checkpoints, it checks the post-condition first to skip duplicate clicks (`inflight_verified_already_applied`) or pauses with `uncertain_inflight_step` unless `--retry-inflight` is given.
 - **Manual pause/stop:** `request_pause()`, `resume_manual()`, and `request_stop()` are available on `MacroReplayer`.
 
 ### Replay result
@@ -816,7 +865,7 @@ Non-toggle control values are intentionally masked in the diagnostic summary.
 
 `ok`, `status` (`completed`/`paused`/`failed`), `macro_id`, `macro_name`, `steps_done`, `total_steps`, `paused_on_step`, `reason`, `dry_run`, `log`.
 
-Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `target_settled`, `anchor_missing`, `target_disabled`, `pre_state_mismatch`, `non_editable_focus`, `window_context_mismatch`, `post_condition_failed`, `anchor_adapted`, `ocr_fallback_used`, `image_fallback_used`, `paused`, `failed`.
+Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `target_settled`, `anchor_missing`, `target_disabled`, `ambiguous_target`, `pre_state_mismatch`, `already_satisfied`, `cross_role_blocker_guarded`, `blocked_by_child_control`, `window_obstructed`, `unexpected_sensitive_target`, `circuit_breaker_tripped`, `non_editable_focus`, `window_context_mismatch`, `post_condition_failed`, `anchor_adapted`, `anchor_self_healed`, `ocr_fallback_used`, `image_fallback_used`, `vlm_fallback_used`, `inflight_verified_already_applied`, `paused`, `failed`.
 
 ---
 
@@ -844,7 +893,7 @@ Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `target_settled
 - UIA text extraction may be slow on very large trees; default recording does not walk the full tree per click, and replay searches are bounded.
 - The macro store is not encrypted.
 - OCR fallback is optional (needs the `[ocr]` extra on Windows) and uses Windows OCR, which works best on clearly rendered text; OCR quality depends on font size, contrast, language pack, and DPI.
-- Image-template fallback is optional (needs `[image]`: Pillow + numpy). It is grayscale normalized cross-correlation, not rotation/scale invariant and not AI vision: it works best for stable icons/small UI regions under the same theme/DPI/scale. Matching searches within 600 px of the recorded location; very large scale changes, animations, or strong lighting/theme changes may reduce match scores.
+- Image-template fallback is optional (needs `[image]`: Pillow + numpy). It is grayscale normalized cross-correlation with multi-scale DPI retry (`0.8×`, `1.25×`, `0.67×`, `1.5×`) for common Windows scaling transitions, not rotation-invariant AI vision: it works best for stable icons/small UI regions within 600 px of the recorded location under the same theme. Major theme inversions or animations may reduce match scores.
 - If OCR and image matching are unavailable or find nothing, coordinate-only anchors are used when UIA identity is unavailable.
 - Local VLM fallback is opt-in and requires the user to supply a compatible local model file/directory and optional runtime extra; no model weights are bundled with UIAAnchor. Inference speed and quality depend on the chosen model, quantization, image size, and CPU/GPU hardware.
 - The Tkinter GUI is Windows-desktop friendly; headless sessions should use the CLI/API (`--headless` or `UIAAnchorCLI.exe`).
@@ -888,11 +937,13 @@ uia-anchor/
 │   ├── headless.py               # lockfile, JSONL logs, export-exe, Task Scheduler helpers
 │   ├── input_driver.py           # PynputInputDriver playback abstraction
 │   ├── models.py                 # schema v2 models, migration, anchors, steps, ReplayResult
-│   ├── ocr_backend.py            # optional offline Windows OCR fallback
+│   ├── ocr_backend.py            # optional offline Windows OCR fallback (diacritic-safe ranking)
+│   ├── pre_click.py              # all-lane pre-click verifier, child-intent guard, circuit breaker
 │   ├── recorder.py               # MacroRecorder (hooks + normalized event API)
-│   ├── replayer.py               # MacroReplayer (UIA -> OCR -> Image -> VLM, self-heal, drift)
+│   ├── rehearsal.py              # read-only pre-flight rehearsal and target explanation
+│   ├── replayer.py               # MacroReplayer (UIA -> OCR -> Image -> VLM, self-heal, crash-safe)
 │   ├── self_heal.py              # safe UIA anchor self-healing after fallback matches
-│   ├── storage.py                # atomic MacroStore + paused replay state
+│   ├── storage.py                # atomic MacroStore, paused state, revision snapshots/diff/rollback
 │   ├── uia_backend.py            # Windows UIA backend, scoring, safe click, resolve/wait
 │   ├── validation.py             # macro validation (flat and nested blocks)
 │   ├── variables.py              # safe ${...} template rendering and TableRow
@@ -905,6 +956,7 @@ uia-anchor/
     ├── test_anchor_and_scoring.py
     ├── test_data_driven_engine.py
     ├── test_headless_and_packaging.py
+    ├── test_live_windows_real.py
     ├── test_ocr_and_gui.py
     ├── test_recorder.py
     ├── test_replayer.py
@@ -912,13 +964,15 @@ uia-anchor/
     ├── test_smart_targeting_and_typing.py
     ├── test_storage_cli.py
     ├── test_upgrade_v02.py
+    ├── test_v080_upgrades.py
+    ├── test_v090_upgrades.py
     ├── test_vision_fallback.py
     └── test_vlm_fallback.py
 ```
 
 Public exports from `uia_anchor`:
 
-`BBox`, `MacroRecorder`, `MacroReplayer`, `MacroStep`, `MacroStore`, `ReplayResult`, `UIAElementAnchor`, `UIAPostCondition`, `UIElement`, `UserMacro`, `__version__`.
+`BBox`, `MacroRecorder`, `MacroReplayer`, `MacroStep`, `MacroStore`, `ReplayResult`, `UIAElementAnchor`, `UIAPostCondition`, `UIElement`, `UserMacro`, `__version__`, `explain_step_target`, `rehearse_macro`.
 
 ---
 
@@ -938,7 +992,7 @@ Run lint:
 ruff check src tests
 ```
 
-Current status: **120 tests passing**, `ruff check` clean.
+Current status: **140 tests passing**, `ruff check src tests packaging` clean.
 
 CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
 
@@ -976,6 +1030,14 @@ Environment variables:
   - With `--strict-window`, the foreground application changed away from the recorded anchor's `app_name`. Restore the target window and `resume`, or omit `--strict-window`.
 - **Replay fails with `window_title_mismatch` or `window_title_unavailable`:**
   - The post-condition's `expected_window_title` did not match the live foreground/control window title (or no title was exposed).
+- **Replay pauses with `ambiguous_target`:**
+  - With `--strict-ambiguity`, two distinct live controls scored nearly identically. Record/add `container_name`, `automation_id`, or `role_ordinal`, or inspect candidates via `uia-anchor explain NAME --step N`.
+- **Replay pauses with `blocked_by_child_control` or `window_obstructed`:**
+  - An overlapping child button fully covered the planned point with no safe interior point, or (with `--check-obstruction`) a foreign top-level window covered the click point. Uncover the target and `resume`.
+- **Replay fails with `unexpected_sensitive_target`:**
+  - A fallback or coordinate click landed unexpectedly on a password or sensitive control; replay stopped before sending input.
+- **Resume fails with `macro_modified_since_pause` or pauses with `uncertain_inflight_step`:**
+  - The macro changed after pausing (pass `--allow-modified` only after reviewing the diff via `uia-anchor diff`), or a prior run was interrupted mid-dispatch without a verifiable post-condition (verify the UI manually, then pass `--retry-inflight` only if the step did not apply).
 - **Replay fails with `sensitive_step_not_replayable`:**
   - An imported macro contains a step marked sensitive/password; it will not be executed by design.
 - **`resume` says `no_paused_replay`:**

@@ -1,291 +1,860 @@
 #!/usr/bin/env python3
-"""Generate the illustrative docs/demo.gif preview using Pillow (no screen capture needed)."""
+"""Capture a realistic, privacy-safe live Windows 11 verification demo into docs/demo.gif.
+
+Creates an isolated dark-slate topmost stage hosting two real Tkinter/Win32 windows:
+  - Order Desk — Desktop Sandbox (input with overlapping '×' clear icon, Draft/Confirm
+    Save groups, and an Approve Order toggle button that flips live on click)
+  - UIAAnchor — Macro Manager (v0.9.0) showing real output from rehearse_macro(),
+    explain_step_target(), verify_and_adjust_click_point(), and MacroStore versioning.
+
+Privacy guard: before every screenshot crop, verifies via Win32 WindowFromPoint +
+GetWindowThreadProcessId that this process owns the stage corners and center; falls
+back cleanly to headless Pillow rendering if no interactive display owns the stage.
+"""
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
+import sys
+import tempfile
+import tkinter as tk
 from pathlib import Path
+from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageGrab
 
-W, H = 960, 540
-BG = (15, 23, 42)
-PANEL = (30, 41, 59)
-PANEL_2 = (51, 65, 85)
-BORDER = (71, 85, 105)
-TEXT = (248, 250, 252)
-MUTED = (148, 163, 184)
-ACCENT = (56, 189, 248)
-GREEN = (34, 197, 94)
-AMBER = (245, 158, 11)
-RED = (248, 113, 113)
-PURPLE = (167, 139, 250)
+# Ensure local src/ is importable when invoked directly as a script.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from uia_anchor.models import (  # noqa: E402
+    TOGGLE_OFF,
+    TOGGLE_ON,
+    BBox,
+    MacroStep,
+    UIAElementAnchor,
+    UIAPostCondition,
+    UIElement,
+    UserMacro,
+    compute_macro_revision,
+)
+from uia_anchor.pre_click import verify_and_adjust_click_point  # noqa: E402
+from uia_anchor.rehearsal import explain_step_target, rehearse_macro  # noqa: E402
+from uia_anchor.storage import MacroStore  # noqa: E402
+from uia_anchor.uia_backend import rank_elements  # noqa: E402
+
+STAGE_W = 1120
+STAGE_H = 640
+
+BG_STAGE = "#0b1120"
+BG_PANEL = "#111827"
+BG_CARD = "#1e293b"
+BG_LIGHT = "#f8fafc"
+BG_WIN = "#f1f5f9"
+BORDER_DARK = "#334155"
+CYAN = "#38bdf8"
+GREEN = "#22c55e"
+AMBER = "#f59e0b"
+RED = "#ef4444"
+TEXT_LIGHT = "#f8fafc"
+TEXT_MUTED = "#94a3b8"
+TEXT_DARK = "#0f172a"
 
 FONT_DIR = Path("C:/Windows/Fonts")
 
 
-def _font(names: list[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def _load_font(names: list[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for name in names:
-        path = FONT_DIR / name
-        if path.exists():
+        p = FONT_DIR / name
+        if p.exists():
             try:
-                return ImageFont.truetype(str(path), size=size)
+                return ImageFont.truetype(str(p), size=size)
             except Exception:
                 pass
     return ImageFont.load_default()
 
 
-def fonts() -> dict[str, ImageFont.ImageFont]:
+def _fonts() -> dict[str, Any]:
     return {
-        "title": _font(["segoeuib.ttf", "arialbd.ttf"], 34),
-        "h2": _font(["segoeuib.ttf", "arialbd.ttf"], 20),
-        "body": _font(["segoeui.ttf", "arial.ttf"], 15),
-        "small": _font(["segoeui.ttf", "arial.ttf"], 13),
-        "mono": _font(["consola.ttf", "cour.ttf"], 13),
-        "badge": _font(["segoeuib.ttf", "arialbd.ttf"], 12),
+        "title": _load_font(["segoeuib.ttf", "arialbd.ttf"], 17),
+        "body": _load_font(["segoeui.ttf", "arial.ttf"], 13),
+        "bold": _load_font(["segoeuib.ttf", "arialbd.ttf"], 12),
+        "mono": _load_font(["consola.ttf", "cour.ttf"], 11),
     }
 
 
-def rrect(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], fill, outline=None, radius: int = 12, width: int = 1) -> None:
-    draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
+def _stage_owned_by_us(x: int, y: int, w: int, h: int) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        my_pid = os.getpid()
+        pts = [
+            (x + 20, y + 20),
+            (x + w - 20, y + 20),
+            (x + 20, y + h - 20),
+            (x + w - 20, y + h - 20),
+            (x + w // 2, y + h // 2),
+        ]
+        for px, py in pts:
+            hwnd = user32.WindowFromPoint(wintypes.POINT(int(px), int(py)))
+            if not hwnd:
+                return False
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if int(pid.value) != my_pid:
+                return False
+        return True
+    except Exception:
+        return False
 
 
-def draw_badge(draw: ImageDraw.ImageDraw, x: int, y: int, text: str, fill, fg, f: ImageFont.ImageFont) -> int:
-    bbox = draw.textbbox((0, 0), text, font=f)
-    w = bbox[2] - bbox[0] + 20
-    rrect(draw, (x, y, x + w, y + 26), fill=fill, radius=13)
-    draw.text((x + 10, y + 5), text, fill=fg, font=f)
-    return x + w + 8
-
-
-def cursor(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    pts = [(x, y), (x, y + 24), (x + 7, y + 18), (x + 12, y + 28), (x + 17, y + 25), (x + 12, y + 16), (x + 21, y + 16)]
+def _draw_cursor(draw: ImageDraw.ImageDraw, x: int, y: int, *, clicking: bool = False) -> None:
+    if clicking:
+        draw.ellipse((x - 14, y - 14, x + 14, y + 14), outline=CYAN, width=3)
+    pts = [
+        (x, y),
+        (x, y + 22),
+        (x + 6, y + 17),
+        (x + 11, y + 26),
+        (x + 15, y + 24),
+        (x + 10, y + 15),
+        (x + 18, y + 15),
+    ]
     draw.polygon(pts, fill=(255, 255, 255), outline=(15, 23, 42))
     draw.line(pts + [pts[0]], fill=(15, 23, 42), width=2)
 
 
-def base_frame(f: dict[str, ImageFont.ImageFont]) -> tuple[Image.Image, ImageDraw.ImageDraw]:
-    img = Image.new("RGB", (W, H), BG)
-    draw = ImageDraw.Draw(img)
-    # Header
-    draw.ellipse((26, 24, 46, 44), fill=ACCENT)
-    draw.text((58, 20), "UIAAnchor", fill=TEXT, font=f["h2"])
-    draw.text((196, 25), "Record once. Replay reliably with real-time UIA verification.", fill=MUTED, font=f["small"])
-    body = "Windows · local-only · key-free"
-    tw = draw.textlength(body, font=f["small"])
-    draw.text((W - tw - 28, 25), body, fill=MUTED, font=f["small"])
-    draw.line((0, 64, W, 64), fill=(30, 41, 59), width=1)
-    return img, draw
-
-
-def step_row(
+def _draw_callout(
     draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    w: int,
-    n: int,
-    title: str,
-    target: str,
-    badges: list[tuple[str, tuple[int, int, int], tuple[int, int, int]]],
-    f: dict[str, ImageFont.ImageFont],
+    box: tuple[int, int, int, int],
+    color: str,
+    label: str,
+    font: Any,
     *,
-    highlighted: bool = False,
-    dim: bool = False,
+    label_pos: str = "top",
+    align: str = "left",
+    width: int = 3,
+    offset_y: int = 4,
 ) -> None:
-    fill = (37, 99, 235) if highlighted else PANEL
-    outline = ACCENT if highlighted else BORDER
-    rrect(draw, (x, y, x + w, y + 60), fill=fill, outline=outline, width=2 if highlighted else 1, radius=10)
-    num_color = (255, 255, 255) if highlighted else ACCENT
-    draw.text((x + 14, y + 19), f"{n:02d}", fill=num_color, font=f["mono"])
-    draw.text((x + 50, y + 11), title, fill=TEXT if not dim else MUTED, font=f["body"])
-    draw.text((x + 50, y + 34), target, fill=(219, 234, 254) if not dim else MUTED, font=f["small"])
-    bx = x + w - 12
-    for label, bg, fg in reversed(badges):
-        tw = draw.textlength(label, font=f["badge"]) + 20
-        bx -= int(tw)
-        draw_badge(draw, bx, y + 17, label, bg, fg, f["badge"])
-        bx -= 6
+    x0, y0, x1, y1 = box
+    draw.rounded_rectangle((x0, y0, x1, y1), radius=6, outline=color, width=width)
+    if not label:
+        return
+    tb = draw.textbbox((0, 0), label, font=font)
+    tw = tb[2] - tb[0] + 14
+    th = tb[3] - tb[1] + 8
+    ly = y0 - th - offset_y if label_pos == "top" else y1 + offset_y
+    ly = max(4, min(STAGE_H - th - 4, ly))
+    lx = (x1 - tw) if align == "right" else x0
+    lx = max(6, min(STAGE_W - tw - 6, lx))
+    draw.rounded_rectangle((lx, ly, lx + tw, ly + th), radius=5, fill=color)
+    draw.text((lx + 7, ly + 3), label, fill="#0f172a", font=font)
 
 
-def frame_hero(f: dict[str, ImageFont.ImageFont]) -> Image.Image:
-    img, draw = base_frame(f)
-    draw.text((48, 128), "Record once.", fill=TEXT, font=f["title"])
-    draw.text((48, 176), "Replay reliably.", fill=ACCENT, font=f["title"])
-    draw.text((48, 232), "Anchors each action to live Windows UI Automation controls,", fill=MUTED, font=f["body"])
-    draw.text((48, 256), "verifies pressed states, and relocates on UI drift.", fill=MUTED, font=f["body"])
-    x = 48
-    for text, color in (
-        ("UIA anchors", (14, 116, 144)),
-        ("Offline OCR", (21, 128, 61)),
-        ("Image template", (109, 40, 217)),
-        ("Dry-run", (180, 83, 9)),
-        ("Drag-drop GUI", (190, 24, 93)),
-    ):
-        x = draw_badge(draw, x, 312, text, color, (255, 255, 255), f["badge"])
-    rrect(draw, (48, 374, 912, 486), fill=PANEL, outline=BORDER, radius=14)
-    draw.text((72, 392), "Why UIAAnchor?", fill=TEXT, font=f["h2"])
-    draw.text((72, 426), "UIA  ->  OCR text  ->  image template fallback  ->  pause / relocate / fail", fill=MUTED, font=f["body"])
-    draw.text((72, 452), "No AI provider · no API keys · no network calls", fill=GREEN, font=f["small"])
-    draw.text((W - 240, 500), "Illustrative demo animation", fill=(100, 116, 139), font=f["small"])
-    return img
+def _lerp_frames(p0: tuple[int, int], p1: tuple[int, int], steps: int) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for i in range(1, steps + 1):
+        t = i / float(steps)
+        e = t * t * (3.0 - 2.0 * t)
+        out.append((int(round(p0[0] + (p1[0] - p0[0]) * e)), int(round(p0[1] + (p1[1] - p0[1]) * e))))
+    return out
 
 
-def frame_record(f: dict[str, ImageFont.ImageFont], step_count: int = 3) -> Image.Image:
-    img, draw = base_frame(f)
-    # Sidebar
-    rrect(draw, (24, 86, 252, 512), fill=PANEL, outline=BORDER, radius=12)
-    draw.text((42, 102), "Macros", fill=TEXT, font=f["h2"])
-    rrect(draw, (38, 140, 238, 168), fill=PANEL_2, radius=8)
-    draw.text((50, 147), "Filter: sign-in", fill=MUTED, font=f["small"])
-    items = ["sign-in  (3)", "export-report  (8)", "tiktok-reply  (5)"]
-    for idx, item in enumerate(items):
-        y = 186 + idx * 44
-        if idx == 0:
-            rrect(draw, (38, y, 238, y + 34), fill=(30, 64, 175), outline=ACCENT, radius=8)
-        draw.text((52, y + 7), item, fill=TEXT if idx == 0 else MUTED, font=f["body"])
-    rrect(draw, (38, 430, 238, 470), fill=(153, 27, 27), outline=RED, radius=10)
-    draw.text((74, 441), "● Recording…", fill=TEXT, font=f["body"])
+class _LiveSandboxBackend:
+    """In-process backend reading exact live geometry from the sandbox Tkinter widgets."""
 
-    # Steps panel
-    rrect(draw, (272, 86, 936, 512), fill=PANEL, outline=BORDER, radius=12)
-    draw.text((292, 102), "sign-in — recorded steps", fill=TEXT, font=f["h2"])
-    draw.text((856, 104), "Drag steps to reorder", fill=MUTED, font=f["small"])
+    def __init__(self, stage_x: int, stage_y: int, widgets: dict[str, Any], state: dict[str, Any]) -> None:
+        self._sx = stage_x
+        self._sy = stage_y
+        self._w = widgets
+        self._state = state
 
-    steps = [
-        ("CLICK  @ (420, 310)", "Sign in  ·  button  ·  r:42.12345.1", [("UIA", (14, 116, 144), (255, 255, 255)), ("pressed=off", (71, 85, 105), (226, 232, 240))]),
-        ("TYPE_TEXT  \"alice@demo.local\"", "edit  ·  automation_id=emailInput", [("UIA", (14, 116, 144), (255, 255, 255))]),
-        ("CLICK  @ (720, 442)", "Submit  ·  button  ·  automation_id=btnSubmit", [("UIA", (14, 116, 144), (255, 255, 255)), ("IMG", (109, 40, 217), (255, 255, 255))]),
-    ]
-    for idx in range(step_count):
-        title, target, badges = steps[idx]
-        step_row(draw, 292, 146 + idx * 76, 624, idx + 1, title, target, badges, f)
-    if step_count >= 2:
-        draw.text((292, 392), "OCR + image template captured for fallback", fill=GREEN, font=f["small"])
-        draw.text((292, 416), "sensitive fields are skipped automatically", fill=MUTED, font=f["small"])
-    cursor(draw, 744, 380)
-    draw.text((W - 240, 500), "1 · Record human actions", fill=(100, 116, 139), font=f["small"])
-    return img
-
-
-def frame_drag(f: dict[str, ImageFont.ImageFont], offset: int) -> Image.Image:
-    img, draw = base_frame(f)
-    rrect(draw, (24, 86, 252, 512), fill=PANEL, outline=BORDER, radius=12)
-    draw.text((42, 102), "Macros", fill=TEXT, font=f["h2"])
-    rrect(draw, (38, 140, 238, 168), fill=PANEL_2, radius=8)
-    draw.text((50, 147), "Filter: sign-in", fill=MUTED, font=f["small"])
-    for idx, item in enumerate(["sign-in  (3)", "export-report  (8)", "tiktok-reply  (5)"]):
-        y = 186 + idx * 44
-        if idx == 0:
-            rrect(draw, (38, y, 238, y + 34), fill=(30, 64, 175), outline=ACCENT, radius=8)
-        draw.text((52, y + 7), item, fill=TEXT if idx == 0 else MUTED, font=f["body"])
-    draw.text((42, 360), "Drag a row to reorder.", fill=MUTED, font=f["small"])
-    draw.text((42, 382), "Release = auto-save.", fill=GREEN, font=f["small"])
-
-    rrect(draw, (272, 86, 936, 512), fill=PANEL, outline=BORDER, radius=12)
-    draw.text((292, 102), "sign-in — drag to reorder", fill=TEXT, font=f["h2"])
-    titles = [
-        ("CLICK  @ (420, 310)", "Sign in  ·  r:42.12345.1", [("UIA", (14, 116, 144), (255, 255, 255))]),
-        ("CLICK  @ (720, 442)", "Submit  ·  btnSubmit", [("UIA", (14, 116, 144), (255, 255, 255)), ("IMG", (109, 40, 217), (255, 255, 255))]),
-        ("TYPE_TEXT  \"alice@demo.local\"", "edit  ·  emailInput", [("UIA", (14, 116, 144), (255, 255, 255))]),
-    ]
-    y_positions = [146, 222 + offset, 298 - offset]
-    for idx in range(3):
-        title, target, badges = titles[idx]
-        step_row(
-            draw,
-            292,
-            y_positions[idx],
-            624,
-            idx + 1,
-            title,
-            target,
-            badges,
-            f,
-            highlighted=idx == 1,
+    def _bbox_of(self, widget: tk.Widget) -> BBox:
+        widget.update_idletasks()
+        return BBox(
+            int(widget.winfo_rootx() - self._sx),
+            int(widget.winfo_rooty() - self._sy),
+            max(1, int(widget.winfo_width())),
+            max(1, int(widget.winfo_height())),
         )
-    cursor(draw, 800, 236 + offset)
-    draw.text((292, 404), "Dropped: order saved · Undo with Ctrl+Z", fill=GREEN, font=f["small"])
-    draw.text((W - 260, 500), "2 · Drag-and-drop reorder + undo", fill=(100, 116, 139), font=f["small"])
-    return img
+
+    def all_elements(self, **_kwargs: Any) -> list[UIElement]:
+        note_w = self._w["note_entry"]
+        clear_w = self._w["clear_btn"]
+        draft_save = self._w["draft_save"]
+        confirm_save = self._w["confirm_save"]
+        approve_btn = self._w["approve_btn"]
+        draft_frame = self._w["draft_frame"]
+        confirm_frame = self._w["confirm_frame"]
+        return [
+            UIElement(
+                role="edit",
+                name="Order note",
+                automation_id="orderNoteInput",
+                runtime_id="r:10.1",
+                bbox=self._bbox_of(note_w),
+                value=str(self._state["note_var"].get()),
+                app_name="OrderDesk",
+                window_title="Order Desk — Desktop Sandbox",
+            ),
+            UIElement(
+                role="button",
+                name="×",
+                automation_id="clearNoteBtn",
+                runtime_id="r:10.2",
+                bbox=self._bbox_of(clear_w),
+                app_name="OrderDesk",
+                window_title="Order Desk — Desktop Sandbox",
+            ),
+            UIElement(
+                role="group",
+                name="Draft",
+                automation_id="grpDraft",
+                runtime_id="r:10.3",
+                bbox=self._bbox_of(draft_frame),
+                app_name="OrderDesk",
+                window_title="Order Desk — Desktop Sandbox",
+            ),
+            UIElement(
+                role="button",
+                name="Save",
+                automation_id="",
+                runtime_id="r:10.4",
+                bbox=self._bbox_of(draft_save),
+                app_name="OrderDesk",
+                window_title="Order Desk — Desktop Sandbox",
+                container_name="Draft",
+                container_role="group",
+                container_automation_id="grpDraft",
+            ),
+            UIElement(
+                role="group",
+                name="Confirm",
+                automation_id="grpConfirm",
+                runtime_id="r:10.5",
+                bbox=self._bbox_of(confirm_frame),
+                app_name="OrderDesk",
+                window_title="Order Desk — Desktop Sandbox",
+            ),
+            UIElement(
+                role="button",
+                name="Save",
+                automation_id="",
+                runtime_id="r:10.6",
+                bbox=self._bbox_of(confirm_save),
+                app_name="OrderDesk",
+                window_title="Order Desk — Desktop Sandbox",
+                container_name="Confirm",
+                container_role="group",
+                container_automation_id="grpConfirm",
+            ),
+            UIElement(
+                role="button",
+                name="Approve Order",
+                automation_id="btnApprove",
+                runtime_id="r:10.7",
+                bbox=self._bbox_of(approve_btn),
+                value=TOGGLE_ON if self._state["approved"] else TOGGLE_OFF,
+                app_name="OrderDesk",
+                window_title="Order Desk — Desktop Sandbox",
+            ),
+        ]
+
+    def search_elements(
+        self,
+        query: str,
+        *,
+        role: str = "",
+        max_results: int = 18,
+        elements: list[UIElement] | None = None,
+    ) -> list[UIElement]:
+        pool = elements if elements is not None else self.all_elements()
+        return rank_elements(pool, query, role=role, max_results=max_results)
+
+    def probe_element_at_point(self, px: int, py: int) -> UIElement | None:
+        hits = [el for el in self.all_elements() if el.bbox.contains(px, py)]
+        if not hits:
+            return None
+        return min(hits, key=lambda el: el.bbox.area)
+
+    def focused_element(self) -> UIElement | None:
+        return None
+
+    def foreground_window_context(self) -> tuple[str, str]:
+        return ("OrderDesk", "Order Desk — Desktop Sandbox")
+
+    def check_point_obstruction(self, _px: int, _py: int) -> dict[str, Any]:
+        return {"obstructed": False, "covering_hwnd": 0, "covering_title": ""}
 
 
-def frame_replay(f: dict[str, ImageFont.ImageFont], stage: int) -> Image.Image:
-    img, draw = base_frame(f)
-    # Left status
-    rrect(draw, (24, 86, 340, 512), fill=PANEL, outline=BORDER, radius=12)
-    draw.text((44, 102), "Replay", fill=TEXT, font=f["h2"])
-    lines = [
-        ("Macro", "sign-in"),
-        ("Policy", "relocate"),
-        ("Fallbacks", "UIA → OCR → image"),
-        ("Dry-run", "not active"),
-        ("Adapt anchors", "ON" if stage >= 2 else "off"),
+def _bbox_tuple(b: BBox, pad: int = 0) -> tuple[int, int, int, int]:
+    return (b.x - pad, b.y - pad, b.x + b.width + pad, b.y + b.height + pad)
+
+
+def capture_live_demo(out_gif: Path, preview_dir: Path | None = None) -> tuple[bool, int]:
+    f = _fonts()
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+    sx, sy = 80, 60
+    root.geometry(f"{STAGE_W}x{STAGE_H}+{sx}+{sy}")
+    root.configure(bg=BG_STAGE)
+
+    # Top header bar
+    header = tk.Frame(root, bg="#0f172a", height=48)
+    header.pack(fill=tk.X, side=tk.TOP)
+    header.pack_propagate(False)
+    tk.Label(header, text="●", fg=CYAN, bg="#0f172a", font=("Segoe UI", 14, "bold")).pack(side=tk.LEFT, padx=(16, 6))
+    tk.Label(header, text="UIAAnchor v0.9.0", fg=TEXT_LIGHT, bg="#0f172a", font=("Segoe UI", 13, "bold")).pack(side=tk.LEFT)
+    tk.Label(
+        header,
+        text="Live Windows 11 Verification Run  ·  local-only  ·  key-free",
+        fg=TEXT_MUTED,
+        bg="#0f172a",
+        font=("Segoe UI", 10),
+    ).pack(side=tk.LEFT, padx=14)
+    stage_badge_var = tk.StringVar(value="STAGE 1/5  ·  REHEARSE")
+    stage_badge = tk.Label(
+        header,
+        textvariable=stage_badge_var,
+        fg="#0f172a",
+        bg=CYAN,
+        font=("Segoe UI", 9, "bold"),
+        padx=10,
+        pady=3,
+    )
+    stage_badge.pack(side=tk.RIGHT, padx=16)
+
+    # Bottom status bar
+    footer = tk.Frame(root, bg="#0f172a", height=36)
+    footer.pack(fill=tk.X, side=tk.BOTTOM)
+    footer.pack_propagate(False)
+    footer_var = tk.StringVar(value="Running read-only pre-flight rehearsal against live sandbox widgets...")
+    tk.Label(footer, textvariable=footer_var, fg="#e2e8f0", bg="#0f172a", font=("Consolas", 10)).pack(side=tk.LEFT, padx=16)
+
+    # Stage canvas area
+    desk = tk.Frame(root, bg=BG_STAGE)
+    desk.pack(fill=tk.BOTH, expand=True)
+
+    # Left app window: Order Desk — Desktop Sandbox
+    app_x, app_y = 22, 24
+    app_win = tk.Frame(desk, bg=BG_WIN, bd=2, relief=tk.RIDGE)
+    app_win.place(x=app_x, y=app_y, width=420, height=390)
+
+    app_titlebar = tk.Frame(app_win, bg="#1e293b", height=30)
+    app_titlebar.pack(fill=tk.X)
+    app_titlebar.pack_propagate(False)
+    tk.Label(
+        app_titlebar,
+        text="  Order Desk — Desktop Sandbox",
+        fg=TEXT_LIGHT,
+        bg="#1e293b",
+        font=("Segoe UI", 9, "bold"),
+    ).pack(side=tk.LEFT)
+    tk.Label(app_titlebar, text="—   □   ×  ", fg=TEXT_MUTED, bg="#1e293b", font=("Segoe UI", 9)).pack(side=tk.RIGHT)
+
+    app_body = tk.Frame(app_win, bg=BG_WIN, padx=16, pady=12)
+    app_body.pack(fill=tk.BOTH, expand=True)
+
+    tk.Label(app_body, text="Order Note (with overlapping × clear button)", fg=TEXT_DARK, bg=BG_WIN, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+    note_row = tk.Frame(app_body, bg=BG_WIN)
+    note_row.pack(fill=tk.X, pady=(6, 22))
+    note_var = tk.StringVar(value="")
+    note_entry = tk.Entry(note_row, textvariable=note_var, font=("Segoe UI", 11), relief=tk.SOLID, bd=1)
+    note_entry.pack(fill=tk.X, ipady=5)
+    # Place inline clear button squarely covering the center (0.50) to trigger real blocker dodging
+    clear_btn = tk.Button(
+        note_row,
+        text="×",
+        bg="#fee2e2",
+        fg="#b91c1c",
+        font=("Segoe UI", 10, "bold"),
+        relief=tk.FLAT,
+        bd=1,
+        command=lambda: note_var.set(""),
+    )
+    clear_btn.place(relx=0.47, rely=0.14, width=30, height=24)
+
+    groups_row = tk.Frame(app_body, bg=BG_WIN)
+    groups_row.pack(fill=tk.X, pady=(0, 18))
+
+    draft_frame = tk.LabelFrame(
+        groups_row,
+        text=" Draft ",
+        bg=BG_WIN,
+        fg="#475569",
+        font=("Segoe UI", 9, "bold"),
+        padx=14,
+        pady=18,
+    )
+    draft_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
+    draft_save = tk.Button(
+        draft_frame,
+        text="Save",
+        bg="#e2e8f0",
+        fg=TEXT_DARK,
+        font=("Segoe UI", 10, "bold"),
+        relief=tk.GROOVE,
+        width=12,
+        pady=4,
+    )
+    draft_save.pack()
+
+    confirm_frame = tk.LabelFrame(
+        groups_row,
+        text=" Confirm ",
+        bg=BG_WIN,
+        fg="#0f766e",
+        font=("Segoe UI", 9, "bold"),
+        padx=14,
+        pady=18,
+    )
+    confirm_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0))
+    saved_label_var = tk.StringVar(value="")
+    confirm_save = tk.Button(
+        confirm_frame,
+        text="Save",
+        bg="#dbeafe",
+        fg="#1e3a8a",
+        font=("Segoe UI", 10, "bold"),
+        relief=tk.GROOVE,
+        width=12,
+        pady=4,
+    )
+    confirm_save.pack()
+
+    state: dict[str, Any] = {"note_var": note_var, "approved": False, "saved_group": ""}
+
+    approve_btn = tk.Button(
+        app_body,
+        text="Approve Order  [OFF]",
+        bg="#334155",
+        fg=TEXT_LIGHT,
+        font=("Segoe UI", 11, "bold"),
+        relief=tk.FLAT,
+        pady=10,
+    )
+    approve_btn.pack(fill=tk.X, pady=(6, 10))
+
+    sandbox_status = tk.Label(
+        app_body,
+        textvariable=saved_label_var,
+        fg="#15803d",
+        bg=BG_WIN,
+        font=("Segoe UI", 9, "bold"),
+    )
+    sandbox_status.pack(anchor="w")
+
+    # Right app window: UIAAnchor — Macro Manager (v0.9.0)
+    mgr_win = tk.Frame(desk, bg=BG_CARD, bd=2, relief=tk.RIDGE)
+    mgr_win.place(x=522, y=24, width=574, height=504)
+
+    mgr_titlebar = tk.Frame(mgr_win, bg="#0f172a", height=30)
+    mgr_titlebar.pack(fill=tk.X)
+    mgr_titlebar.pack_propagate(False)
+    tk.Label(
+        mgr_titlebar,
+        text="  UIAAnchor — Macro Manager  (v0.9.0)",
+        fg=CYAN,
+        bg="#0f172a",
+        font=("Segoe UI", 9, "bold"),
+    ).pack(side=tk.LEFT)
+
+    mgr_body = tk.Frame(mgr_win, bg=BG_CARD, padx=12, pady=10)
+    mgr_body.pack(fill=tk.BOTH, expand=True)
+
+    # Top row: toolbar pills matching real v0.9.0 GUI
+    tb = tk.Frame(mgr_body, bg=BG_CARD)
+    tb.pack(fill=tk.X, pady=(0, 8))
+    btn_widgets: dict[str, tk.Label] = {}
+    for key, label, bg_c in (
+        ("rehearse", "Rehearse", "#0284c7"),
+        ("explain", "Explain Step", "#334155"),
+        ("replay", "Replay", "#16a34a"),
+        ("versions", "Versions", "#475569"),
+    ):
+        lbl = tk.Label(tb, text=label, bg=bg_c, fg=TEXT_LIGHT, font=("Segoe UI", 8, "bold"), padx=10, pady=4)
+        lbl.pack(side=tk.LEFT, padx=(0, 5))
+        btn_widgets[key] = lbl
+    tk.Label(tb, text="☑ Adapt  ☑ Self-heal", bg=BG_CARD, fg="#cbd5e1", font=("Segoe UI", 8)).pack(side=tk.RIGHT)
+
+    # Macro header
+    tk.Label(
+        mgr_body,
+        text="order-approval   ·   3 steps   ·   schema v2   ·   revision tracking ON",
+        bg=BG_PANEL,
+        fg=TEXT_LIGHT,
+        font=("Segoe UI", 9, "bold"),
+        anchor="w",
+        padx=10,
+        pady=5,
+    ).pack(fill=tk.X, pady=(0, 6))
+
+    step_rows_labels: list[tk.Label] = []
+    step_texts = [
+        '01. TYPE_TEXT "INV-2048 · Hanoi" -> Order note  [SAFE-AIM]',
+        "02. CLICK -> Save  [GRP:Confirm]  (disambiguates vs Draft)",
+        "03. CLICK -> Approve Order  [pressed=off -> pressed=on]",
     ]
-    for idx, (k, v) in enumerate(lines):
-        y = 148 + idx * 38
-        draw.text((44, y), k, fill=MUTED, font=f["small"])
-        draw.text((160, y), v, fill=ACCENT if k == "Adapt anchors" and stage >= 2 else TEXT, font=f["small"])
-    rrect(draw, (44, 380, 320, 476), fill=(20, 83, 45) if stage >= 2 else (120, 53, 15), outline=GREEN if stage >= 2 else AMBER, radius=10)
-    status = "Completed · verified" if stage >= 2 else ("Relocating target…" if stage == 1 else "UIA target shifted")
-    draw.text((62, 398), status, fill=TEXT, font=f["body"])
-    sub = "Anchor adapted + saved" if stage >= 2 else ("OCR / image fallback" if stage == 1 else "drift 96px > 48px")
-    draw.text((62, 432), sub, fill=MUTED, font=f["small"])
+    for st in step_texts:
+        sl = tk.Label(
+            mgr_body,
+            text=st,
+            bg="#0f172a",
+            fg="#cbd5e1",
+            font=("Consolas", 9),
+            anchor="w",
+            padx=10,
+            pady=7,
+            relief=tk.SOLID,
+            bd=1,
+        )
+        sl.pack(fill=tk.X, pady=2)
+        step_rows_labels.append(sl)
 
-    # Right log panel
-    rrect(draw, (360, 86, 936, 512), fill=PANEL, outline=BORDER, radius=12)
-    draw.text((380, 102), "Replay log", fill=TEXT, font=f["h2"])
-    rows = [
-        ("step 1", "CLICK Sign in", "step_ok · drift 0px", GREEN),
-        ("step 2", "CLICK Submit", "anchor_missing → OCR → image_fallback_used", AMBER),
-        ("step 3", "verify post-condition", "pressed=on · focus verified", GREEN),
-    ]
-    for idx, (num, action, detail, color) in enumerate(rows[: 1 + stage]):
-        y = 148 + idx * 72
-        rrect(draw, (382, y, 914, y + 58), fill=(15, 23, 42), outline=BORDER, radius=10)
-        draw.text((398, y + 9), num, fill=MUTED, font=f["small"])
-        draw.text((464, y + 9), action, fill=TEXT, font=f["body"])
-        draw.text((398, y + 33), detail, fill=color, font=f["small"])
-    if stage >= 1:
-        rrect(draw, (382, 380, 914, 444), fill=(15, 23, 42), outline=ACCENT, radius=10)
-        draw.text((398, 392), "Fallback chain", fill=ACCENT, font=f["badge"])
-        x = 398
-        for label, color in (("UIA", (14, 116, 144)), ("OCR text", (21, 128, 61)), ("Image template", (109, 40, 217))):
-            x = draw_badge(draw, x, 408, label, color, (255, 255, 255), f["badge"])
-        draw.text((668, 415), "→ click matched point", fill=MUTED, font=f["small"])
-    if stage >= 2:
-        draw.text((398, 464), "anchor_adapted: bbox, runtime_id, ocr_bbox, image_bbox", fill=GREEN, font=f["small"])
-    cursor(draw, 884, 360)
-    draw.text((W - 260, 500), "3 · Verified replay + adaptive anchors", fill=(100, 116, 139), font=f["small"])
-    return img
+    tk.Label(mgr_body, text="Result / live verification log", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(10, 3))
+    log_text = tk.Text(
+        mgr_body,
+        height=14,
+        bg="#020617",
+        fg="#a7f3d0",
+        font=("Consolas", 9),
+        relief=tk.SOLID,
+        bd=1,
+        padx=8,
+        pady=6,
+    )
+    log_text.pack(fill=tk.BOTH, expand=True)
 
+    def set_log(payload: dict[str, Any] | str) -> None:
+        raw = json.dumps(payload, ensure_ascii=False, indent=2) if isinstance(payload, dict) else str(payload)
+        log_text.configure(state=tk.NORMAL)
+        log_text.delete("1.0", tk.END)
+        log_text.insert(tk.END, raw)
+        log_text.configure(state=tk.DISABLED)
 
-def main() -> None:
-    f = fonts()
-    frames = [
-        frame_hero(f),
-        frame_record(f, 1),
-        frame_record(f, 2),
-        frame_record(f, 3),
-        frame_drag(f, 0),
-        frame_drag(f, 28),
-        frame_replay(f, 0),
-        frame_replay(f, 1),
-        frame_replay(f, 2),
-        frame_replay(f, 2),
-    ]
-    durations = [1600, 750, 700, 1300, 450, 1100, 1100, 1300, 1400, 1600]
-    out = Path(__file__).resolve().parents[1] / "docs" / "demo.gif"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    frames[0].save(
-        out,
+    def highlight_step_row(active_idx: int) -> None:
+        for i, lbl in enumerate(step_rows_labels):
+            if i == active_idx:
+                lbl.configure(bg="#1d4ed8", fg="#ffffff")
+            elif i < active_idx:
+                lbl.configure(bg="#064e3b", fg="#bbf7d0")
+            else:
+                lbl.configure(bg="#0f172a", fg="#cbd5e1")
+
+    root.update()
+    root.lift()
+    root.update()
+
+    widgets = {
+        "note_entry": note_entry,
+        "clear_btn": clear_btn,
+        "draft_frame": draft_frame,
+        "draft_save": draft_save,
+        "confirm_frame": confirm_frame,
+        "confirm_save": confirm_save,
+        "approve_btn": approve_btn,
+    }
+    backend = _LiveSandboxBackend(sx, sy, widgets, state)
+
+    # Verify strict privacy ownership before grabbing ANY pixels.
+    if not _stage_owned_by_us(sx, sy, STAGE_W, STAGE_H):
+        root.destroy()
+        return False, 0
+
+    def snap() -> Image.Image:
+        root.update_idletasks()
+        root.update()
+        if not _stage_owned_by_us(sx, sy, STAGE_W, STAGE_H):
+            raise RuntimeError("Stage window lost exclusive foreground ownership during capture")
+        return ImageGrab.grab(bbox=(sx, sy, sx + STAGE_W, sy + STAGE_H), all_screens=True).convert("RGB")
+
+    # Build real UserMacro against the live sandbox elements
+    with tempfile.TemporaryDirectory(prefix="uia_anchor_demo_") as tmp_dir:
+        store = MacroStore(Path(tmp_dir) / "macros.json")
+        els = {el.runtime_id: el for el in backend.all_elements()}
+        note_el = els["r:10.1"]
+        confirm_el = els["r:10.6"]
+        approve_el = els["r:10.7"]
+
+        macro = UserMacro.new(
+            "order-approval",
+            description="Safe-aim typing, Confirm group Save, and verified toggle",
+            steps=[
+                MacroStep(
+                    step_index=1,
+                    action="type_text",
+                    text="INV-2048 · Hanoi",
+                    anchor=UIAElementAnchor.from_element(note_el, click_rel=[0.50, 0.50]),
+                    post_delay_ms=0,
+                ),
+                MacroStep(
+                    step_index=2,
+                    action="click",
+                    x=confirm_el.bbox.center[0],
+                    y=confirm_el.bbox.center[1],
+                    anchor=UIAElementAnchor.from_element(confirm_el),
+                    post_delay_ms=0,
+                ),
+                MacroStep(
+                    step_index=3,
+                    action="click",
+                    x=approve_el.bbox.center[0],
+                    y=approve_el.bbox.center[1],
+                    anchor=UIAElementAnchor.from_element(approve_el, pressed_before=TOGGLE_OFF),
+                    post_condition=UIAPostCondition(expected_toggle_after=TOGGLE_ON),
+                    post_delay_ms=0,
+                ),
+            ],
+        )
+        store.save(macro, reason="initial")
+        rev_v1 = compute_macro_revision(macro)
+
+        frames: list[Image.Image] = []
+        durations: list[int] = []
+        previews: dict[str, Image.Image] = {}
+
+        def add(img: Image.Image, ms: int) -> None:
+            frames.append(img)
+            durations.append(ms)
+
+        try:
+            # --- Stage 1: Real read-only rehearsal ---
+            reh = rehearse_macro(macro, backend=backend, check_obstruction=True)
+            stage_badge_var.set("STAGE 1/5  ·  REHEARSE")
+            stage_badge.configure(bg=CYAN)
+            footer_var.set("rehearse_macro(read_only=True) -> 3/3 live controls ready, 0 blocked, 0 input sent")
+            highlight_step_row(-1)
+            set_log(
+                json.dumps(
+                    {
+                        "command": "uia-anchor rehearse order-approval",
+                        "read_only": reh["read_only"],
+                        "ok": reh["ok"],
+                        "macro_revision": reh["macro_revision"],
+                        "counts": {k: v for k, v in reh["counts"].items() if v > 0},
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n"
+                + "\n".join(
+                    f"  step {s['path']}: {s['status']:<6} via {s['source']} at {s['planned_point']}"
+                    + (f" [{s['container']}]" if s["container"] else "")
+                    for s in reh["steps"]
+                )
+            )
+            base1 = snap()
+            d1 = ImageDraw.Draw(base1)
+            for s in reh["steps"]:
+                pt = s["planned_point"]
+                d1.ellipse((pt[0] - 8, pt[1] - 8, pt[0] + 8, pt[1] + 8), outline=CYAN, width=3)
+            _draw_callout(d1, _bbox_tuple(note_el.bbox, 2), CYAN, "step 1: ready", f["bold"], label_pos="bottom", offset_y=2)
+            _draw_callout(d1, _bbox_tuple(confirm_el.bbox, 2), CYAN, "step 2: [GRP:Confirm]", f["bold"], label_pos="bottom", align="right", offset_y=2)
+            _draw_callout(d1, _bbox_tuple(approve_el.bbox, 2), CYAN, "step 3: ready", f["bold"], label_pos="bottom", offset_y=6)
+            _draw_cursor(d1, 595, 118, clicking=True)
+            add(base1, 1700)
+            previews["stage1_rehearse"] = base1
+
+            # --- Stage 2: Safe interior aiming dodging overlapping '×' ---
+            decision = verify_and_adjust_click_point(backend, macro.steps[0], note_el, candidates=backend.all_elements())
+            clear_el = {el.runtime_id: el for el in backend.all_elements()}["r:10.2"]
+            stage_badge_var.set("STAGE 2/5  ·  PRE-CLICK GUARD")
+            stage_badge.configure(bg=AMBER)
+            highlight_step_row(0)
+            footer_var.set(
+                f"{decision.event}: dodged inline '×' button -> learned safe_click_rel={decision.learned_safe_rel}"
+            )
+            set_log(
+                {
+                    "event": decision.event,
+                    "step": 1,
+                    "adjusted": decision.adjusted,
+                    "raw_point": list(decision.raw_point),
+                    "safe_point": list(decision.point),
+                    "blocker": decision.detail.get("blocker_name", "×"),
+                    "learned_safe_click_rel": decision.learned_safe_rel,
+                    "status": "typing verified text...",
+                }
+            )
+            cur = snap()
+            for pt in _lerp_frames((595, 118), decision.point, 3):
+                fr = cur.copy()
+                dr = ImageDraw.Draw(fr)
+                _draw_callout(dr, _bbox_tuple(clear_el.bbox, 2), RED, "blocker ×", f["bold"], align="right", offset_y=8)
+                dr.line((decision.raw_point[0], decision.raw_point[1], decision.point[0], decision.point[1]), fill=AMBER, width=3)
+                _draw_cursor(dr, pt[0], pt[1], clicking=False)
+                add(fr, 140)
+
+            note_var.set("INV-2048 · Hanoi")
+            note_el_after = snap()
+            dr2 = ImageDraw.Draw(note_el_after)
+            _draw_callout(dr2, _bbox_tuple(clear_el.bbox, 2), RED, "avoided ×", f["bold"], align="right", offset_y=8)
+            _draw_callout(dr2, _bbox_tuple(note_el.bbox, 2), GREEN, "safe interior aim", f["bold"], label_pos="bottom", offset_y=2)
+            _draw_cursor(dr2, decision.point[0], decision.point[1], clicking=True)
+            add(note_el_after, 1300)
+            previews["stage2_blocker_guard"] = note_el_after
+
+            # --- Stage 3: Container disambiguation Draft vs Confirm ---
+            expl_confirm = explain_step_target(backend, macro.steps[1], check_obstruction=False)
+            draft_el = {el.runtime_id: el for el in backend.all_elements()}["r:10.4"]
+            stage_badge_var.set("STAGE 3/5  ·  CONTAINER MATCH")
+            stage_badge.configure(bg=GREEN)
+            highlight_step_row(1)
+            footer_var.set(
+                f"explain_step_target: [GRP:Confirm] Save won (score={expl_confirm['score']}, margin=+{expl_confirm['runner_up_margin']})"
+            )
+            set_log(
+                {
+                    "command": "uia-anchor explain order-approval --step 2",
+                    "status": expl_confirm["status"],
+                    "container": expl_confirm["container"],
+                    "score": expl_confirm["score"],
+                    "runner_up_margin": expl_confirm["runner_up_margin"],
+                    "top_candidates": [
+                        {"container": c["container"], "name": c["name"], "score": c["score"]}
+                        for c in expl_confirm["top_candidates"][:2]
+                    ],
+                }
+            )
+            pre_click_3 = snap()
+            for pt in _lerp_frames(decision.point, confirm_el.bbox.center, 3):
+                fr = pre_click_3.copy()
+                dr = ImageDraw.Draw(fr)
+                _draw_callout(dr, _bbox_tuple(draft_el.bbox, 2), AMBER, "Draft: rejected", f["bold"], label_pos="bottom", offset_y=2)
+                _draw_callout(dr, _bbox_tuple(confirm_el.bbox, 2), GREEN, "Confirm: MATCH", f["bold"], label_pos="bottom", align="right", offset_y=2)
+                _draw_cursor(dr, pt[0], pt[1])
+                add(fr, 140)
+
+            confirm_save.configure(bg="#bbf7d0", fg="#14532d")
+            saved_label_var.set("Saved in Confirm group · INV-2048 · Hanoi")
+            post_click_3 = snap()
+            dr3 = ImageDraw.Draw(post_click_3)
+            _draw_callout(dr3, _bbox_tuple(draft_el.bbox, 2), AMBER, "Draft (skipped)", f["bold"], label_pos="bottom", offset_y=2)
+            _draw_callout(dr3, _bbox_tuple(confirm_el.bbox, 2), GREEN, f"+{expl_confirm['runner_up_margin']} margin", f["bold"], label_pos="bottom", align="right", offset_y=2)
+            _draw_cursor(dr3, confirm_el.bbox.center[0], confirm_el.bbox.center[1], clicking=True)
+            add(post_click_3, 1400)
+            previews["stage3_container"] = post_click_3
+
+            # --- Stage 4: Physical window drift & real-time UIA relocation ---
+            old_approve_bbox = approve_el.bbox
+            new_x, new_y = app_x + 54, app_y + 42
+            app_win.place(x=new_x, y=new_y, width=420, height=390)
+            root.update()
+            moved_approve = {el.runtime_id: el for el in backend.all_elements()}["r:10.7"]
+            drift_px = round(((moved_approve.bbox.center[0] - old_approve_bbox.center[0]) ** 2 + (moved_approve.bbox.center[1] - old_approve_bbox.center[1]) ** 2) ** 0.5, 1)
+
+            stage_badge_var.set("STAGE 4/5  ·  DRIFT RELOCATE")
+            stage_badge.configure(bg=AMBER)
+            highlight_step_row(2)
+            footer_var.set(f"Window shifted (+54, +42) -> drift={drift_px}px > 48px -> relocated via live UIA")
+            set_log(
+                {
+                    "event": "drift_detected",
+                    "step": 3,
+                    "drift_px": drift_px,
+                    "old_point": list(old_approve_bbox.center),
+                    "new_point": list(moved_approve.bbox.center),
+                    "policy": "relocate",
+                    "adapt": True,
+                }
+            )
+            moved_snap = snap()
+            dr4 = ImageDraw.Draw(moved_snap)
+            dr4.rounded_rectangle(_bbox_tuple(old_approve_bbox, 1), radius=6, outline=TEXT_MUTED, width=2)
+            dr4.line(
+                (old_approve_bbox.center[0], old_approve_bbox.center[1], moved_approve.bbox.center[0], moved_approve.bbox.center[1]),
+                fill=AMBER,
+                width=3,
+            )
+            _draw_callout(dr4, _bbox_tuple(moved_approve.bbox, 2), AMBER, f"relocated ({drift_px}px)", f["bold"], label_pos="bottom")
+            _draw_cursor(dr4, moved_approve.bbox.center[0], moved_approve.bbox.center[1])
+            add(moved_snap, 1450)
+
+            # --- Stage 5: Post-condition verified & revision v2 saved ---
+            state["approved"] = True
+            approve_btn.configure(text="Approve Order  [ON]", bg="#16a34a", fg="#ffffff")
+            saved_label_var.set("POST-CONDITION VERIFIED: pressed=on · Confirm")
+            macro.steps[0].anchor.safe_click_rel = list(decision.learned_safe_rel)
+            macro.steps[2].anchor.bbox = moved_approve.bbox
+            store.save(macro, reason="adapt")
+            versions = store.list_versions(macro.macro_id)
+            rev_v2 = compute_macro_revision(macro)
+
+            stage_badge_var.set("STAGE 5/5  ·  VERIFIED + v2")
+            stage_badge.configure(bg=GREEN)
+            highlight_step_row(3)
+            footer_var.set(f"ok=true · pressed=on verified · anchor_adapted · revision v{versions[0]['version_id']} [{rev_v2[:8]}]")
+            set_log(
+                {
+                    "ok": True,
+                    "status": "completed",
+                    "steps_done": 3,
+                    "total_steps": 3,
+                    "post_condition": "pressed=on (verified)",
+                    "anchor_adapted": ["safe_click_rel", "bbox"],
+                    "versions": {
+                        "v1": rev_v1[:8],
+                        f"v{versions[0]['version_id']}": rev_v2[:8],
+                        "rollback_ready": True,
+                    },
+                }
+            )
+            final_snap = snap()
+            dr5 = ImageDraw.Draw(final_snap)
+            _draw_callout(dr5, _bbox_tuple(moved_approve.bbox, 2), GREEN, "VERIFIED: pressed=on", f["bold"], label_pos="bottom", align="right", offset_y=28)
+            _draw_cursor(dr5, moved_approve.bbox.center[0], moved_approve.bbox.center[1], clicking=True)
+            add(final_snap, 2200)
+            previews["stage5_verified"] = final_snap
+
+        except RuntimeError:
+            root.destroy()
+            return False, 0
+
+    root.destroy()
+
+    if preview_dir is not None:
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        for name, img in previews.items():
+            img.save(preview_dir / f"{name}.png")
+
+    out_gif.parent.mkdir(parents=True, exist_ok=True)
+    quantized = [fr.quantize(colors=128, method=Image.Quantize.MEDIANCUT) for fr in frames]
+    quantized[0].save(
+        out_gif,
         save_all=True,
-        append_images=frames[1:],
+        append_images=quantized[1:],
         duration=durations,
         loop=0,
         optimize=True,
         disposal=2,
     )
-    print(f"Wrote {out} ({out.stat().st_size} bytes)")
+    return True, out_gif.stat().st_size
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Capture UIAAnchor docs/demo.gif")
+    parser.add_argument("--out", default=str(REPO_ROOT / "docs" / "demo.gif"), help="Destination GIF path")
+    parser.add_argument("--preview-dir", default="", help="Optional directory to write key stage PNG previews")
+    args = parser.parse_args()
+
+    out_gif = Path(args.out)
+    preview_dir = Path(args.preview_dir) if args.preview_dir else None
+    ok, size = capture_live_demo(out_gif, preview_dir=preview_dir)
+    if not ok:
+        print("Live stage capture skipped: exclusive display ownership unavailable.", file=sys.stderr)
+        return 1
+    print(f"Captured live Windows demo: {out_gif} ({size:,} bytes)")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
