@@ -32,6 +32,17 @@ def validate_macro(macro: UserMacro) -> list[str]:
             issues.append(f"step {idx}: scroll has zero delta")
         if action in ("click", "double_click", "right_click") and (step.button or "left").casefold() not in _VALID_BUTTONS:
             issues.append(f"step {idx}: unsupported mouse button {step.button!r}")
+        if step.clear_first and action != "type_text":
+            issues.append(f"step {idx}: clear_first is only valid for type_text")
+        if step.anchor is not None and step.anchor.click_rel:
+            bad_rel = len(step.anchor.click_rel) != 2
+            if not bad_rel:
+                try:
+                    bad_rel = any(not (0.0 <= float(v) <= 1.0) for v in step.anchor.click_rel)
+                except (TypeError, ValueError):
+                    bad_rel = True
+            if bad_rel:
+                issues.append(f"step {idx}: anchor click_rel must contain two ratios in [0.0, 1.0]")
         if int(step.wait_before_ms) < 0:
             issues.append(f"step {idx}: wait_before_ms must be >= 0")
         if int(step.post_delay_ms) < 0:

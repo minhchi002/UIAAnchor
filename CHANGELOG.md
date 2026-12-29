@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Added
+- **Opposite-polarity target guard:** whole-word English/Vietnamese polarity matching (`has_opposite_polarity`) rejects opposite controls (`Like`/`Dislike`, `Like`/`Unlike`, `Mute`/`Unmute`, `Thích`/`Bỏ thích`, `Expand`/`Collapse`, etc.) during anchor resolution while allowing polarity flips during post-condition checks when `runtime_id` matches.
+- **Role-ordinal tie-breaking:** `resolve_anchor_live` now uses recorded `anchor.role_ordinal` in visual reading order to distinguish repeated identical controls even after moving across monitors.
+- **Safe interior click aiming & motion settle:** captures `anchor.click_rel` (for wide controls) and avoids smaller overlapping siblings inside containers via `safe_click_point`; re-probes moving targets briefly before clicking (`target_settled` event).
+- **Safer typing & Unicode paste:** promotes unfocused editable descendants inside generic wrappers, guards typing with pre-type focus editability checks (`non_editable_focus` / `sensitive_focus_blocked`), adds optional `MacroStep.clear_first` (`Ctrl+A` + `Backspace`), optional `--paste-text` Win32 Unicode clipboard paste (with clipboard save/restore and automatic fallback to keystrokes in terminal apps), and privacy-safe `UIAPostCondition.expected_value` verification.
+- **Window-relative fallback & strict window guard:** records `anchor.window_bbox` to translate fallback search regions when windows move/resize across monitors; adds opt-in `--strict-window` app-context verification.
+- **Modifier key-up safety:** `PynputInputDriver.release_all_keys()` releases tracked and modifier keys when replay pauses, stops, or fails.
+- Exposed `clear_first` and Unicode paste checkbox in the GUI, `--paste-text` / `--strict-window` in CLI (`replay`, `resume`, `export-script`) and `macro_to_python_script`, and validation rules for `clear_first` and `click_rel`.
 - README status badges (CI, latest release, downloads, license, Python).
 - `samples/` with three importable macro templates (`search-demo`, `profile-form-demo`, `ocr-fallback-demo`) and usage README.
 - Portable WinGet package manifest under `packaging/winget/manifests/m/minhchi002/UIAAnchor/0.6.0/` (with SHA-256 of `UIAAnchor.exe`).

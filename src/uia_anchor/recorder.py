@@ -518,12 +518,22 @@ class MacroRecorder:
         include_ordinal: bool = True,
     ) -> tuple[UIAElementAnchor, bool]:
         sensitive = self._context_is_sensitive(backend, element)
+        win_bbox = BBox()
+        bbox_getter = getattr(backend, "foreground_window_bbox", None)
+        if callable(bbox_getter):
+            try:
+                raw_bbox = bbox_getter()
+                if isinstance(raw_bbox, BBox):
+                    win_bbox = BBox.from_dict(raw_bbox.to_dict())
+            except Exception:
+                win_bbox = BBox()
         if element is None:
             return (
                 UIAElementAnchor(
                     role="unknown",
                     bbox=BBox(x - 2, y - 2, 4, 4),
                     sensitive=sensitive,
+                    window_bbox=win_bbox,
                 ),
                 sensitive,
             )
@@ -537,6 +547,11 @@ class MacroRecorder:
                 ordinal = compute_role_ordinal(elements, element)
             except Exception:
                 ordinal = 0
+        click_rel: list[float] = []
+        if element.bbox.width > 0 and element.bbox.height > 0 and element.bbox.contains(x, y):
+            rx = max(0.0, min(1.0, (x - element.bbox.x) / float(element.bbox.width)))
+            ry = max(0.0, min(1.0, (y - element.bbox.y) / float(element.bbox.height)))
+            click_rel = [round(rx, 4), round(ry, 4)]
         pressed = (element.value or "").strip().casefold() if (element.value or "").strip().casefold() in (TOGGLE_ON, TOGGLE_OFF) else ""
         return (
             UIAElementAnchor.from_element(
@@ -544,6 +559,8 @@ class MacroRecorder:
                 ordinal=ordinal,
                 pressed_before=pressed,
                 sensitive=sensitive,
+                click_rel=click_rel,
+                window_bbox=win_bbox,
             ),
             sensitive,
         )

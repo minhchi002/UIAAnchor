@@ -10,13 +10,30 @@ from uia_anchor.uia_backend import rank_elements
 class FakeBackend:
     """In-memory UIA backend used by unit tests (no Windows desktop needed)."""
 
-    def __init__(self, elements: list[UIElement] | None = None, focused: UIElement | None = None) -> None:
+    def __init__(
+        self,
+        elements: list[UIElement] | None = None,
+        focused: UIElement | None = None,
+        *,
+        window_bbox: BBox | None = None,
+        window_context: tuple[str, str] | None = None,
+    ) -> None:
         self.elements: list[UIElement] = list(elements or [])
         self.focused: UIElement | None = focused
+        self.window_bbox: BBox = window_bbox if window_bbox is not None else BBox()
+        self.window_context: tuple[str, str] | None = window_context
         self.search_calls: int = 0
         self.focused_calls: int = 0
         self.probe_calls: int = 0
         self.all_elements_calls: int = 0
+
+    def foreground_window_bbox(self) -> BBox:
+        return BBox.from_dict(self.window_bbox.to_dict())
+
+    def foreground_window_context(self) -> tuple[str, str]:
+        if self.window_context is not None:
+            return self.window_context
+        return "", ""
 
     def probe_element_at_point(self, px: int, py: int) -> UIElement | None:
         self.probe_calls += 1
@@ -52,6 +69,7 @@ class FakeDriver:
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
         self.after_click: Callable[[int, int, str], None] | None = None
+        self.release_all_calls: int = 0
 
     def move_to(self, x: int, y: int) -> None:
         self.events.append({"type": "move_to", "x": x, "y": y})
@@ -73,11 +91,18 @@ class FakeDriver:
     def type_text(self, text: str) -> None:
         self.events.append({"type": "type_text", "text": text})
 
+    def paste_text(self, text: str) -> bool:
+        self.events.append({"type": "paste_text", "text": text})
+        return True
+
     def press_key(self, key: str) -> None:
         self.events.append({"type": "press_key", "key": key})
 
     def hotkey(self, keys: list[str]) -> None:
         self.events.append({"type": "hotkey", "keys": list(keys)})
+
+    def release_all_keys(self) -> None:
+        self.release_all_calls += 1
 
 
 def make_element(

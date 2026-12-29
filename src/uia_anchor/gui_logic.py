@@ -20,6 +20,7 @@ _EDITABLE_STEP_FIELDS = frozenset(
         "scroll_dy",
         "wait_before_ms",
         "post_delay_ms",
+        "clear_first",
     }
 )
 
@@ -92,6 +93,8 @@ def describe_step(index: int, step: MacroStep) -> str:
             parts.append("[IMG]")
         if anchor.pressed_before:
             parts.append(f"[{anchor.pressed_before}]")
+    if step.clear_first:
+        parts.append("[CLEAR]")
     if step.wait_before_ms > 0:
         parts.append(f"[wait {step.wait_before_ms}ms]")
     if step.sensitive:
@@ -165,6 +168,17 @@ def apply_step_edits(macro: UserMacro, index: int, updates: dict[str, Any]) -> U
                 normalized[field_name] = int(value)
             except (TypeError, ValueError):
                 raise ValueError(f"{field_name} must be an integer") from None
+        elif field_name == "clear_first":
+            if isinstance(value, bool):
+                normalized[field_name] = value
+            else:
+                raw_bool = str(value).strip().casefold()
+                if raw_bool in ("true", "1", "yes", "on"):
+                    normalized[field_name] = True
+                elif raw_bool in ("false", "0", "no", "off", ""):
+                    normalized[field_name] = False
+                else:
+                    raise ValueError("clear_first must be true or false")
         elif field_name == "action":
             normalized[field_name] = str(value or "click").strip().casefold()
         else:

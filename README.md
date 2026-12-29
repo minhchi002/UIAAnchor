@@ -87,7 +87,12 @@ When replaying, it searches the **live** UIA tree, scores candidates against the
 - Supports policies: `relocate`, `pause`, or `fail`.
 - Verifies recorded `pressed=on/off` transitions and expected focus state after actions.
 - Auto-focuses the anchor control before typing when the target is an editable control that is not focused.
-- Pauses on missing targets, disabled targets, drift (when configured), pre-state mismatches, or failed post-conditions.
+- Pauses on missing targets, disabled targets, drift (when configured), pre-state mismatches, non-editable focus during typing, foreground app mismatches (with `--strict-window`), or failed post-conditions.
+- Guards against clicking opposite-polarity controls (e.g. `Like` vs `Dislike`/`Unlike`, `Mute` vs `Unmute`, `Thích` vs `Bỏ thích`) using whole-word bilingual polarity matching during target resolution, while still allowing polarity flips during post-condition verification when `runtime_id` matches.
+- Uses recorded `role_ordinal` as a visual-order tie-breaker when identical repeated controls shift across the screen.
+- Avoids smaller overlapping sibling badges inside containers and preserves wide-control interior click offsets (`anchor.click_rel`), plus settles briefly if a control's bounding box is mid-animation (`target_settled`).
+- Promotes unfocused editable descendants when clicking generic wrapper containers, checks focus editability before typing (`non_editable_focus` / `sensitive_focus_blocked`), supports `clear_first` (`Ctrl+A` + `Backspace`), optional Unicode clipboard paste (`--paste-text`, auto-falling back to keystrokes in terminal windows and restoring prior clipboard text), and privacy-safe `post_condition.expected_value` verification.
+- Tracks `anchor.window_bbox` to translate OCR/image fallback search regions proportionally when a window moves across monitors, supports optional `--strict-window` app-context verification, and sweeps held modifier keys on pause/stop/failure (`release_all_keys`).
 - Persists paused replay state to disk so `resume` works from a new process.
 - Resumes after a post-condition failure from the **next** step, avoiding duplicate clicks or double submits.
 - Supports `dry_run=True`: resolves targets and reports planned click points without creating an input driver or sending any mouse/keyboard input.
@@ -429,6 +434,8 @@ All inspect operations are read-only. Non-toggle values are masked in summaries.
 | `--no-ocr` | off | Disable optional offline OCR text fallback |
 | `--no-image` | off | Disable optional offline image-template fallback |
 | `--adapt` | off | Save adapted target metadata back into the macro after successful steps |
+| `--paste-text` | off | Use Unicode clipboard paste for `type_text` steps (auto-falls back to typing in terminals) |
+| `--strict-window` | off | Pause (or fail) if the foreground app differs from the recorded anchor app |
 
 ### `resume`
 
@@ -438,10 +445,12 @@ All inspect operations are read-only. Non-toggle values are masked in summaries.
 | `--no-ocr` | Disable optional offline OCR text fallback |
 | `--no-image` | Disable optional offline image-template fallback |
 | `--adapt` | Save adapted target metadata back into the macro after successful steps |
+| `--paste-text` | Use Unicode clipboard paste for `type_text` steps (auto-falls back to typing in terminals) |
+| `--strict-window` | Pause (or fail) if the foreground app differs from the recorded anchor app |
 
 ### `export-script NAME PATH`
 
-Exports one macro as a standalone Python replay script embedding the macro JSON, `on_ui_change` policy, and `adapt` flag. Options: `--on-ui-change relocate|pause|fail` (default `relocate`), `--no-adapt`.
+Exports one macro as a standalone Python replay script embedding the macro JSON, `on_ui_change` policy, and `adapt` flag. Options: `--on-ui-change relocate|pause|fail` (default `relocate`), `--no-adapt`, `--paste-text`, `--strict-window`.
 
 Reads the persisted paused state next to the store. Exits `2` if paused again.
 

@@ -16,15 +16,31 @@ TOGGLE_OFF = "pressed=off"
 _EDITABLE_ROLES = frozenset(
     {"edit", "textfield", "axtextfield", "axtextarea", "combobox", "searchbox", "document"}
 )
-_OPPOSITE_POLARITY = (
-    ("like", "unlike", "thich", "bo thich"),
-    ("subscribe", "unsubscribe", "dang ky", "huy dang ky"),
-    ("follow", "unfollow", "theo doi", "bo theo doi"),
-    ("play", "pause", "phat", "tam dung"),
-    ("mute", "unmute", "tat tieng", "bat tieng"),
-    ("on", "off", "bat", "tat"),
-    ("enable", "disable", "kich hoat", "vo hieu hoa"),
-    ("show", "hide", "hien", "an"),
+_OPPOSITE_POLARITY_PAIRS: tuple[tuple[str, str], ...] = (
+    ("like", "unlike"),
+    ("like", "dislike"),
+    ("thich", "bo thich"),
+    ("thich", "khong thich"),
+    ("subscribe", "unsubscribe"),
+    ("dang ky", "huy dang ky"),
+    ("follow", "unfollow"),
+    ("theo doi", "bo theo doi"),
+    ("play", "pause"),
+    ("phat", "tam dung"),
+    ("mute", "unmute"),
+    ("tat tieng", "bat tieng"),
+    ("on", "off"),
+    ("bat", "tat"),
+    ("enable", "disable"),
+    ("kich hoat", "vo hieu hoa"),
+    ("show", "hide"),
+    ("hien", "an"),
+    ("expand", "collapse"),
+    ("mo rong", "thu gon"),
+    ("pin", "unpin"),
+    ("ghim", "bo ghim"),
+    ("lock", "unlock"),
+    ("khoa", "mo khoa"),
 )
 
 
@@ -63,17 +79,49 @@ def _int_field(raw: dict[str, Any], key: str, default: int) -> int:
         return default
 
 
+def _word_phrase(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", normalize_text(text)).strip()
+
+
+def _contains_phrase(words_text: str, phrase: str) -> bool:
+    return bool(words_text and phrase and f" {phrase} " in f" {words_text} ")
+
+
 def _opposite_polarity(name_a: str, name_b: str) -> bool:
-    a = normalize_text(name_a)
-    b = normalize_text(name_b)
-    if not a or not b or a == b:
+    a_words = _word_phrase(name_a)
+    b_words = _word_phrase(name_b)
+    if not a_words or not b_words or a_words == b_words:
         return False
-    for group in _OPPOSITE_POLARITY:
-        for idx in range(0, len(group) - 1, 2):
-            left, right = group[idx], group[idx + 1]
-            if (left in a and right in b and right not in a) or (right in a and left in b and left not in a):
-                return True
+    for left, right in _OPPOSITE_POLARITY_PAIRS:
+        if _contains_phrase(right, left):
+            a_side = "right" if _contains_phrase(a_words, right) else ("left" if _contains_phrase(a_words, left) else "")
+            b_side = "right" if _contains_phrase(b_words, right) else ("left" if _contains_phrase(b_words, left) else "")
+        else:
+            a_l, a_r = _contains_phrase(a_words, left), _contains_phrase(a_words, right)
+            b_l, b_r = _contains_phrase(b_words, left), _contains_phrase(b_words, right)
+            a_side = "left" if (a_l and not a_r) else ("right" if (a_r and not a_l) else "")
+            b_side = "left" if (b_l and not b_r) else ("right" if (b_r and not b_l) else "")
+        if a_side and b_side and a_side != b_side:
+            return True
     return False
+
+
+has_opposite_polarity = _opposite_polarity
+
+
+def _parse_click_rel(raw: Any) -> list[float]:
+    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+        return []
+    out: list[float] = []
+    for value in raw[:2]:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return []
+        if not math.isfinite(num) or not (0.0 <= num <= 1.0):
+            return []
+        out.append(round(num, 4))
+    return out if len(out) == 2 else []
 
 
 @dataclass
@@ -195,6 +243,8 @@ class UIAElementAnchor:
     image_template: str = ""
     image_bbox: BBox = field(default_factory=BBox)
     image_offset: list[int] = field(default_factory=list)
+    click_rel: list[float] = field(default_factory=list)
+    window_bbox: BBox = field(default_factory=BBox)
 
     @classmethod
     def from_element(
@@ -209,6 +259,8 @@ class UIAElementAnchor:
         image_template: str = "",
         image_bbox: BBox | None = None,
         image_offset: list[int] | None = None,
+        click_rel: list[float] | None = None,
+        window_bbox: BBox | None = None,
     ) -> UIAElementAnchor:
         return cls(
             name=(element.name or "").strip()[:160],
@@ -229,6 +281,8 @@ class UIAElementAnchor:
             image_template=str(image_template or "")[:20000],
             image_bbox=BBox.from_dict(image_bbox.to_dict()) if image_bbox is not None else BBox(),
             image_offset=[int(v) for v in (image_offset or [])[:2]],
+            click_rel=_parse_click_rel(click_rel),
+            window_bbox=BBox.from_dict(window_bbox.to_dict()) if window_bbox is not None else BBox(),
         )
 
     @property
@@ -255,6 +309,8 @@ class UIAElementAnchor:
             "image_template": self.image_template,
             "image_bbox": self.image_bbox.to_dict(),
             "image_offset": list(self.image_offset),
+            "click_rel": list(self.click_rel),
+            "window_bbox": self.window_bbox.to_dict(),
         }
 
     @classmethod
@@ -287,6 +343,8 @@ class UIAElementAnchor:
             image_template=str(raw.get("image_template") or "")[:20000],
             image_bbox=BBox.from_dict(raw.get("image_bbox") if isinstance(raw.get("image_bbox"), dict) else {}),
             image_offset=image_offset,
+            click_rel=_parse_click_rel(raw.get("click_rel")),
+            window_bbox=BBox.from_dict(raw.get("window_bbox") if isinstance(raw.get("window_bbox"), dict) else {}),
         )
 
 
@@ -298,6 +356,7 @@ class UIAPostCondition:
     expected_focus_automation_id: str = ""
     expected_focus_name: str = ""
     expected_window_title: str = ""
+    expected_value: str = ""
     note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -306,6 +365,7 @@ class UIAPostCondition:
             "expected_focus_automation_id": self.expected_focus_automation_id,
             "expected_focus_name": self.expected_focus_name,
             "expected_window_title": self.expected_window_title,
+            "expected_value": self.expected_value,
             "note": self.note,
         }
 
@@ -317,6 +377,7 @@ class UIAPostCondition:
             expected_focus_automation_id=str(raw.get("expected_focus_automation_id") or ""),
             expected_focus_name=str(raw.get("expected_focus_name") or ""),
             expected_window_title=str(raw.get("expected_window_title") or ""),
+            expected_value=str(raw.get("expected_value") or ""),
             note=str(raw.get("note") or ""),
         )
 
@@ -327,6 +388,7 @@ class UIAPostCondition:
                 self.expected_focus_automation_id,
                 self.expected_focus_name,
                 self.expected_window_title,
+                self.expected_value,
             )
         )
 
@@ -348,6 +410,7 @@ class MacroStep:
     anchor: UIAElementAnchor | None = None
     post_condition: UIAPostCondition = field(default_factory=UIAPostCondition)
     sensitive: bool = False
+    clear_first: bool = False
     meta: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -367,6 +430,7 @@ class MacroStep:
             "anchor": self.anchor.to_dict() if self.anchor is not None else None,
             "post_condition": self.post_condition.to_dict(),
             "sensitive": self.sensitive,
+            "clear_first": self.clear_first,
             "meta": dict(self.meta),
         }
 
@@ -392,6 +456,7 @@ class MacroStep:
                 raw.get("post_condition") if isinstance(raw.get("post_condition"), dict) else {}
             ),
             sensitive=bool(raw.get("sensitive", False)),
+            clear_first=bool(raw.get("clear_first", False)),
             meta=dict(raw.get("meta") or {}) if isinstance(raw.get("meta"), dict) else {},
         )
 

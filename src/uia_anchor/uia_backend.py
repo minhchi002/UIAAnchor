@@ -18,6 +18,7 @@ from uia_anchor.models import (
     BBox,
     UIAElementAnchor,
     UIElement,
+    has_opposite_polarity,
     normalize_text,
     tokenize,
 )
@@ -183,6 +184,21 @@ class WindowsUIABackend:
         """Return ``(app_name, window_title)`` for the foreground window."""
         return self._window_context()
 
+    def foreground_window_bbox(self) -> BBox:
+        """Return the bounding box of the foreground window, or an empty BBox."""
+        try:
+            fg = self._auto.GetForegroundControl()
+            if fg is None:
+                return BBox()
+            rect = fg.BoundingRectangle
+            left = int(rect.left)
+            top = int(rect.top)
+            right = int(rect.right)
+            bottom = int(rect.bottom)
+            return BBox(left, top, max(0, right - left), max(0, bottom - top))
+        except Exception:
+            return BBox()
+
     def _window_context(self) -> tuple[str, str]:
         try:
             fg = self._auto.GetForegroundControl()
@@ -268,6 +284,40 @@ class WindowsUIABackend:
             current_ctrl, current_el = parent, candidate
         return current_ctrl, current_el
 
+    def _find_editable_descendant_at_point(
+        self,
+        ctrl: Any,
+        px: int,
+        py: int,
+        *,
+        context: tuple[str, str] | None = None,
+    ) -> UIElement | None:
+        """Search a bounded subtree under a generic container for an editable control at ``(px, py)``."""
+        queue: deque[tuple[Any, int]] = deque([(ctrl, 0)])
+        visited = 0
+        hits: list[UIElement] = []
+        ctx = context if context is not None else self._window_context()
+        while queue and visited < 24:
+            node, depth = queue.popleft()
+            if depth >= 3:
+                continue
+            try:
+                children = node.GetChildren() or []
+            except Exception:
+                children = []
+            for child in children:
+                if visited >= 24:
+                    break
+                visited += 1
+                el = self._element_from_control(child, context=ctx)
+                if el is not None and el.enabled and el.bbox.area > 0 and el.bbox.contains(px, py, pad=4):
+                    if normalize_role(el.role) in _EDITABLE_ROLES:
+                        hits.append(el)
+                    queue.append((child, depth + 1))
+        if not hits:
+            return None
+        return min(hits, key=lambda item: item.bbox.area)
+
     # ------------------------------------------------------------------ public backend API
     def probe_element_at_point(self, px: int, py: int) -> UIElement | None:
         try:
@@ -277,10 +327,10 @@ class WindowsUIABackend:
             element = self._element_from_control(ctrl)
             if element is None:
                 return None
-            _, promoted = self._promote_meaningful(ctrl, element)
+            promoted_ctrl, promoted = self._promote_meaningful(ctrl, element)
             # Prefer the focused editable control when the point lands on its wrapper/container.
             # This avoids anchoring `chat-input-container` instead of the real focused `edit` inside it.
-            if promoted.role not in _EDITABLE_ROLES:
+            if promoted.role not in _EDITABLE_ROLES and promoted.role in _GENERIC_CONTAINER_ROLES:
                 try:
                     focused_ctrl = self._auto.GetFocusedControl()
                     focused_el = self._element_from_control(focused_ctrl) if focused_ctrl is not None else None
@@ -289,11 +339,13 @@ class WindowsUIABackend:
                 if (
                     focused_el is not None
                     and focused_el.role in _EDITABLE_ROLES
-                    and promoted.role in _GENERIC_CONTAINER_ROLES
                     and focused_el.bbox.area > 0
                     and focused_el.bbox.contains(int(px), int(py), pad=2)
                 ):
                     return focused_el
+                child_editable = self._find_editable_descendant_at_point(promoted_ctrl, int(px), int(py))
+                if child_editable is not None:
+                    return child_editable
             return promoted
         except Exception:
             return None
@@ -421,7 +473,84 @@ def anchor_matches_element(anchor: UIAElementAnchor, element: UIElement) -> bool
     return False
 
 
-def score_anchor_candidate(anchor: UIAElementAnchor, element: UIElement, *, click_x: int = 0, click_y: int = 0) -> float:
+def safe_click_point(
+    element: UIElement,
+    *,
+    siblings: list[UIElement] | None = None,
+    click_rel: list[float] | None = None,
+) -> tuple[int, int]:
+    """Choose a safe interior click point, preserving wide-control offsets and avoiding smaller overlaps."""
+    bbox = element.bbox
+    if bbox.area <= 0:
+        return bbox.center
+    pad_x = min(6, max(1, bbox.width // 6))
+    pad_y = min(5, max(1, bbox.height // 6))
+    min_x = min(bbox.x + pad_x, bbox.x + bbox.width // 2)
+    max_x = max(bbox.x + bbox.width - pad_x, min_x)
+    min_y = min(bbox.y + pad_y, bbox.y + bbox.height // 2)
+    max_y = max(bbox.y + bbox.height - pad_y, min_y)
+
+    tx, ty = bbox.center
+    if click_rel and len(click_rel) >= 2 and (bbox.width >= 140 or bbox.height >= 72):
+        try:
+            rx, ry = float(click_rel[0]), float(click_rel[1])
+        except (TypeError, ValueError):
+            rx, ry = 0.5, 0.5
+        if 0.0 <= rx <= 1.0 and 0.0 <= ry <= 1.0 and (abs(rx - 0.5) > 0.2 or abs(ry - 0.5) > 0.2):
+            tx = max(min_x, min(max_x, int(round(bbox.x + rx * bbox.width))))
+            ty = max(min_y, min(max_y, int(round(bbox.y + ry * bbox.height))))
+
+    if siblings:
+        blockers = [
+            sib
+            for sib in siblings
+            if sib.enabled
+            and 0 < sib.bbox.area < bbox.area * 0.6
+            and (
+                (sib.runtime_id and element.runtime_id and sib.runtime_id != element.runtime_id)
+                or sib.bbox != bbox
+            )
+            and sib.bbox.contains(tx, ty, pad=2)
+        ]
+        if blockers:
+            cx, cy = bbox.center
+            candidates = [
+                (max(min_x, min(max_x, int(round(bbox.x + bbox.width * 0.25)))), cy),
+                (max(min_x, min(max_x, int(round(bbox.x + bbox.width * 0.75)))), cy),
+                (cx, max(min_y, min(max_y, int(round(bbox.y + bbox.height * 0.25))))),
+                (cx, max(min_y, min(max_y, int(round(bbox.y + bbox.height * 0.75))))),
+            ]
+            clear = [
+                pt
+                for pt in candidates
+                if not any(sib.bbox.contains(pt[0], pt[1], pad=2) for sib in siblings if sib.enabled and 0 < sib.bbox.area < bbox.area * 0.6 and ((sib.runtime_id and element.runtime_id and sib.runtime_id != element.runtime_id) or sib.bbox != bbox))
+            ]
+            if clear:
+                tx, ty = min(clear, key=lambda pt: (pt[0] - tx) ** 2 + (pt[1] - ty) ** 2)
+    return int(tx), int(ty)
+
+
+def _element_identity_key(el: UIElement) -> tuple[Any, ...]:
+    return (el.runtime_id, el.automation_id, el.name, el.bbox.x, el.bbox.y, el.bbox.width, el.bbox.height)
+
+
+def _role_ordinal_map(elements: list[UIElement], role: str) -> dict[tuple[Any, ...], int]:
+    norm_role = normalize_role(role)
+    same = [el for el in elements if normalize_role(el.role) == norm_role]
+    same.sort(key=lambda el: (el.bbox.y, el.bbox.x))
+    return {_element_identity_key(el): idx for idx, el in enumerate(same, start=1)}
+
+
+def score_anchor_candidate(
+    anchor: UIAElementAnchor,
+    element: UIElement,
+    *,
+    click_x: int = 0,
+    click_y: int = 0,
+    candidate_ordinal: int = 0,
+    allow_opposite_polarity: bool = False,
+    expected_point: tuple[int, int] | None = None,
+) -> float:
     """Rank a live control against a recorded anchor; higher is better."""
     score = 0.0
     if anchor.runtime_id and element.runtime_id:
@@ -444,7 +573,9 @@ def score_anchor_candidate(anchor: UIAElementAnchor, element: UIElement, *, clic
     a_name = normalize_text(anchor.name)
     e_name = normalize_text(element.name)
     if a_name and e_name:
-        if a_name == e_name:
+        if not allow_opposite_polarity and has_opposite_polarity(anchor.name, element.name):
+            score -= 120.0
+        elif a_name == e_name:
             score += 38.0
         elif a_name in e_name or e_name in a_name:
             score += 20.0
@@ -458,7 +589,15 @@ def score_anchor_candidate(anchor: UIAElementAnchor, element: UIElement, *, clic
         score += 12.0
     if anchor.control_type_id and element.control_type_id and anchor.control_type_id == element.control_type_id:
         score += 8.0
-    if anchor.bbox.area > 0 and element.bbox.area > 0 and anchor.bbox.contains(click_x, click_y, pad=24):
+    if anchor.role_ordinal > 0 and candidate_ordinal > 0:
+        if candidate_ordinal == anchor.role_ordinal:
+            score += 16.0
+        else:
+            score -= min(12.0, 3.0 * abs(candidate_ordinal - anchor.role_ordinal))
+    if expected_point is not None and element.bbox.area > 0:
+        dist = element.bbox.distance_to(int(expected_point[0]), int(expected_point[1]))
+        score += max(0.0, 8.0 - min(8.0, dist / 180.0))
+    elif anchor.bbox.area > 0 and element.bbox.area > 0 and anchor.bbox.contains(click_x, click_y, pad=24):
         if element.bbox.contains(click_x, click_y, pad=32):
             score += 10.0
     elif anchor.bbox.area > 0 and element.bbox.area > 0:
@@ -481,9 +620,12 @@ def resolve_anchor_live(
     elements: list[UIElement] | None = None,
     min_score: float = 28.0,
     max_results: int = 80,
+    allow_opposite_polarity: bool = False,
+    expected_point: tuple[int, int] | None = None,
 ) -> tuple[UIElement | None, float, list[UIElement]]:
     """Locate the live element best matching an anchor using UIA search plus semantic scoring."""
     candidates: list[UIElement] = []
+    full_pool: list[UIElement] | None = list(elements) if elements is not None else None
     if elements is not None:
         candidates = list(elements)
     else:
@@ -503,29 +645,62 @@ def resolve_anchor_live(
         seen: set[tuple[Any, ...]] = set()
         raw_candidates: list[UIElement] = []
         for el in found_by_query:
-            key = (el.runtime_id, el.automation_id, el.name, el.bbox.x, el.bbox.y, el.bbox.width, el.bbox.height)
+            key = _element_identity_key(el)
             if key not in seen:
                 seen.add(key)
                 raw_candidates.append(el)
         # Also include exact runtime_id matches when the high-level search missed a hidden sibling.
         if anchor.runtime_id and not any(el.runtime_id == anchor.runtime_id for el in raw_candidates):
             try:
-                for el in backend.all_elements():
+                full_pool = backend.all_elements()
+                for el in full_pool:
                     if el.runtime_id and el.runtime_id == anchor.runtime_id:
-                        raw_candidates.append(el)
+                        key = _element_identity_key(el)
+                        if key not in seen:
+                            seen.add(key)
+                            raw_candidates.append(el)
             except Exception:
                 pass
         if not raw_candidates and not queries:
             try:
-                raw_candidates = backend.all_elements()
+                full_pool = backend.all_elements()
+                raw_candidates = list(full_pool)
             except Exception:
                 raw_candidates = []
+        if anchor.role_ordinal > 0 and anchor.role:
+            if full_pool is None:
+                try:
+                    full_pool = backend.all_elements()
+                except Exception:
+                    full_pool = list(raw_candidates)
+            if not queries or len(raw_candidates) > 1:
+                norm_role = normalize_role(anchor.role)
+                for el in full_pool:
+                    if normalize_role(el.role) == norm_role:
+                        key = _element_identity_key(el)
+                        if key not in seen:
+                            seen.add(key)
+                            raw_candidates.append(el)
         candidates = raw_candidates
+
+    ordinal_map: dict[tuple[Any, ...], int] = {}
+    if anchor.role_ordinal > 0 and anchor.role:
+        ordinal_source = full_pool if full_pool is not None else candidates
+        ordinal_map = _role_ordinal_map(ordinal_source, anchor.role)
 
     best: UIElement | None = None
     best_score = -1e9
     for el in candidates:
-        sc = score_anchor_candidate(anchor, el, click_x=click_x, click_y=click_y)
+        cand_ord = ordinal_map.get(_element_identity_key(el), 0) if ordinal_map else 0
+        sc = score_anchor_candidate(
+            anchor,
+            el,
+            click_x=click_x,
+            click_y=click_y,
+            candidate_ordinal=cand_ord,
+            allow_opposite_polarity=allow_opposite_polarity,
+            expected_point=expected_point,
+        )
         if sc > best_score:
             best_score = sc
             best = el
@@ -543,13 +718,21 @@ def wait_for_element(
     click_x: int = 0,
     click_y: int = 0,
     min_score: float = 28.0,
+    allow_opposite_polarity: bool = False,
+    expected_point: tuple[int, int] | None = None,
 ) -> tuple[UIElement | None, float]:
     """Poll for a matching control; useful after UI transitions/animations."""
     deadline = time.monotonic() + max(0, timeout_ms) / 1000.0
     last_score = -1e9
     while True:
         found, score, _ = resolve_anchor_live(
-            backend, anchor, click_x=click_x, click_y=click_y, min_score=min_score
+            backend,
+            anchor,
+            click_x=click_x,
+            click_y=click_y,
+            min_score=min_score,
+            allow_opposite_polarity=allow_opposite_polarity,
+            expected_point=expected_point,
         )
         last_score = score
         if found is not None:

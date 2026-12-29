@@ -73,6 +73,7 @@ class MacroManagerApp:
         self.macro_info_var = tk.StringVar(value="No macro selected")
         self.search_var = tk.StringVar(value="")
         self.adapt_var = tk.BooleanVar(value=False)
+        self.paste_var = tk.BooleanVar(value=False)
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Control-z>", lambda _event: self._undo())
@@ -169,6 +170,11 @@ class MacroManagerApp:
             text="Adapt anchors after replay",
             variable=self.adapt_var,
         ).pack(side=tk.LEFT, padx=8)
+        tk.Checkbutton(
+            replay_actions,
+            text="Paste text (Unicode)",
+            variable=self.paste_var,
+        ).pack(side=tk.LEFT, padx=6)
 
         tk.Label(right, text="Result / log", anchor="w").pack(fill=tk.X, pady=(6, 0))
         log_frame = tk.Frame(right)
@@ -406,11 +412,19 @@ class MacroManagerApp:
             entry.grid(row=row, column=1, sticky="we", padx=(0, 10), pady=2)
             vars_map[name] = var
 
+        clear_var = tk.BooleanVar(value=bool(step.clear_first))
+        tk.Checkbutton(
+            dialog,
+            text="Clear field before typing",
+            variable=clear_var,
+        ).grid(row=len(fields), column=0, columnspan=2, sticky="w", padx=10, pady=2)
+
         buttons = tk.Frame(dialog)
-        buttons.grid(row=len(fields), column=0, columnspan=2, pady=8)
+        buttons.grid(row=len(fields) + 1, column=0, columnspan=2, pady=8)
 
         def save() -> None:
-            updates = {name: var.get() for name, var in vars_map.items()}
+            updates: dict[str, Any] = {name: var.get() for name, var in vars_map.items()}
+            updates["clear_first"] = bool(clear_var.get())
             try:
                 candidate = UserMacro.from_dict(self.current_macro.to_dict())
                 apply_step_edits(candidate, index, updates)
@@ -507,6 +521,7 @@ class MacroManagerApp:
                 self.current_macro,
                 on_ui_change="relocate",
                 adapt=bool(self.adapt_var.get()),
+                paste_text=bool(self.paste_var.get()),
             )
             from pathlib import Path
 
@@ -638,8 +653,9 @@ class MacroManagerApp:
             image_fallback=self.image_fallback,
         )
         adapt = bool(self.adapt_var.get())
+        paste_text = bool(self.paste_var.get())
         self._start_worker(
-            lambda: replayer.replay(macro, dry_run=dry_run, adapt=adapt),
+            lambda: replayer.replay(macro, dry_run=dry_run, adapt=adapt, paste_text=paste_text),
             dry_run=dry_run,
             label="dry-run" if dry_run else "replay",
         )
@@ -653,8 +669,9 @@ class MacroManagerApp:
             image_fallback=self.image_fallback,
         )
         adapt = bool(self.adapt_var.get())
+        paste_text = bool(self.paste_var.get())
         self._start_worker(
-            lambda: replayer.resume_paused_replay(adapt=adapt),
+            lambda: replayer.resume_paused_replay(adapt=adapt, paste_text=paste_text),
             dry_run=False,
             label="resume",
         )

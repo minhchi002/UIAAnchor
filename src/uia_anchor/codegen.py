@@ -12,11 +12,18 @@ def macro_to_python_script(
     *,
     on_ui_change: str = "relocate",
     adapt: bool = False,
+    paste_text: bool = False,
+    strict_window: bool = False,
 ) -> str:
     """Generate a self-contained Python script that replays the macro via UIAAnchor."""
     if on_ui_change not in ("relocate", "pause", "fail"):
         raise ValueError("on_ui_change must be one of: 'relocate', 'pause', 'fail'")
     payload = json.dumps(macro.to_dict(), ensure_ascii=False)
+    extra_args = ""
+    if paste_text:
+        extra_args += "\n        paste_text=True,"
+    if strict_window:
+        extra_args += "\n        strict_window=True,"
     return f'''#!/usr/bin/env python3
 """Standalone UIAAnchor replay script generated from macro {macro.name!r}."""
 
@@ -35,7 +42,7 @@ def main() -> int:
     result = replayer.replay(
         macro,
         on_ui_change={on_ui_change!r},
-        adapt={bool(adapt)!r},
+        adapt={bool(adapt)!r},{extra_args}
     )
     print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
     return 0 if result.ok else (2 if result.status == "paused" else 1)

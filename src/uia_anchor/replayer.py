@@ -10,24 +10,109 @@ from typing import Any
 
 from uia_anchor.input_driver import InputDriver, PynputInputDriver
 from uia_anchor.models import (
+    _EDITABLE_ROLES,
     BBox,
     MacroStep,
     ReplayResult,
     UIAElementAnchor,
     UIElement,
     UserMacro,
+    normalize_text,
 )
 from uia_anchor.storage import MacroStore
 from uia_anchor.uia_backend import (
     UIABackend,
     WindowsUIABackend,
+    anchor_matches_element,
     element_pressed_state,
+    normalize_role,
     resolve_anchor_live,
+    safe_click_point,
     wait_for_element,
 )
-from uia_anchor.verify import verify_post_condition
+from uia_anchor.verify import is_sensitive_context, verify_post_condition
 
 logger = logging.getLogger(__name__)
+
+_NON_EDITABLE_FOCUS_ROLES = frozenset(
+    {
+        "button",
+        "splitbutton",
+        "menuitem",
+        "tabitem",
+        "checkbox",
+        "radiobutton",
+        "hyperlink",
+        "toolbar",
+        "menubar",
+        "titlebar",
+        "scrollbar",
+    }
+)
+_TERMINAL_APPS = frozenset(
+    {
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "windowsterminal",
+        "windowsterminal.exe",
+        "conhost",
+        "conhost.exe",
+        "wt",
+        "wt.exe",
+        "mintty",
+        "mintty.exe",
+        "consolewindowclass",
+        "cascadia_hosting_window_class",
+    }
+)
+
+
+def _live_window_bbox(backend: UIABackend) -> BBox:
+    getter = getattr(backend, "foreground_window_bbox", None)
+    if not callable(getter):
+        return BBox()
+    try:
+        raw = getter()
+        return BBox.from_dict(raw.to_dict()) if isinstance(raw, BBox) else BBox()
+    except Exception:
+        return BBox()
+
+
+def _live_window_context(backend: UIABackend) -> tuple[str, str]:
+    getter = getattr(backend, "foreground_window_context", None)
+    if not callable(getter):
+        return "", ""
+    try:
+        raw = getter()
+        if isinstance(raw, (tuple, list)) and len(raw) >= 2:
+            return str(raw[0] or ""), str(raw[1] or "")
+    except Exception:
+        pass
+    return "", ""
+
+
+def _is_terminal_target(
+    backend: UIABackend | None,
+    step: MacroStep,
+    resolved: UIElement | None,
+) -> bool:
+    tokens: list[str] = []
+    if resolved is not None:
+        tokens.extend((resolved.app_name, resolved.class_name))
+    if step.anchor is not None:
+        tokens.extend((step.anchor.app_name, step.anchor.class_name))
+    if backend is not None:
+        fg_app, _ = _live_window_context(backend)
+        if fg_app:
+            tokens.append(fg_app)
+    for token in tokens:
+        if (token or "").strip().casefold() in _TERMINAL_APPS:
+            return True
+    return False
 
 
 class MacroReplayer:
@@ -206,13 +291,19 @@ class MacroReplayer:
             self.ocr_backend = None
         return self.ocr_backend
 
-    def _resolve_with_ocr(self, anchor: UIAElementAnchor, step: MacroStep) -> UIElement | None:
+    def _resolve_with_ocr(
+        self,
+        anchor: UIAElementAnchor,
+        step: MacroStep,
+        *,
+        prefer_point: tuple[int, int] | None = None,
+    ) -> UIElement | None:
         if not (anchor.ocr_text or "").strip():
             return None
         backend = self._ocr_backend_or_none()
         if backend is None:
             return None
-        prefer = anchor.ocr_bbox.center if anchor.ocr_bbox.area > 0 else (step.x, step.y)
+        prefer = prefer_point or (anchor.ocr_bbox.center if anchor.ocr_bbox.area > 0 else (step.x, step.y))
         try:
             match = backend.find_text(anchor.ocr_text, prefer_point=prefer)
         except Exception:
@@ -253,13 +344,19 @@ class MacroReplayer:
             self.image_backend = None
         return self.image_backend
 
-    def _resolve_with_image(self, anchor: UIAElementAnchor, step: MacroStep) -> UIElement | None:
+    def _resolve_with_image(
+        self,
+        anchor: UIAElementAnchor,
+        step: MacroStep,
+        *,
+        prefer_point: tuple[int, int] | None = None,
+    ) -> UIElement | None:
         if not (anchor.image_template or "").strip():
             return None
         backend = self._image_backend_or_none()
         if backend is None:
             return None
-        prefer = self._anchor_reference_point(anchor, step)
+        prefer = prefer_point or self._anchor_reference_point(anchor, step)
         try:
             match = backend.find_template(anchor.image_template, prefer_point=prefer)
         except Exception:
@@ -306,6 +403,31 @@ class MacroReplayer:
             return anchor.bbox.center
         return int(step.x), int(step.y)
 
+    def _translated_reference_point(
+        self,
+        backend: UIABackend,
+        anchor: UIAElementAnchor,
+        step: MacroStep,
+    ) -> tuple[int, int]:
+        """Map the recorded reference point proportionally when the owning window moved or resized."""
+        bx, by = self._anchor_reference_point(anchor, step)
+        rec_win = anchor.window_bbox
+        if rec_win.width <= 0 or rec_win.height <= 0:
+            return bx, by
+        live_win = _live_window_bbox(backend)
+        if live_win.width <= 0 or live_win.height <= 0:
+            return bx, by
+        if anchor.app_name:
+            live_app, _ = _live_window_context(backend)
+            if live_app and normalize_text(live_app) != normalize_text(anchor.app_name):
+                return bx, by
+        rel_x = (bx - rec_win.x) / float(rec_win.width)
+        rel_y = (by - rec_win.y) / float(rec_win.height)
+        return (
+            int(round(live_win.x + rel_x * live_win.width)),
+            int(round(live_win.y + rel_y * live_win.height)),
+        )
+
     def _resolve_target(
         self,
         backend: UIABackend,
@@ -313,21 +435,25 @@ class MacroReplayer:
         *,
         timeout_ms: int,
         min_score: float,
-    ) -> tuple[UIElement | None, float]:
+    ) -> tuple[UIElement | None, float, list[UIElement]]:
         anchor = step.anchor
         if anchor is None:
-            return None, 0.0
+            return None, 0.0, []
+        expected_pt: tuple[int, int] | None = None
+        if anchor.window_bbox.area > 0:
+            expected_pt = self._translated_reference_point(backend, anchor, step)
         has_uia_identity = any((anchor.name, anchor.automation_id, anchor.runtime_id))
         if has_uia_identity:
-            found, score, _ = resolve_anchor_live(
+            found, score, candidates = resolve_anchor_live(
                 backend,
                 anchor,
                 click_x=step.x,
                 click_y=step.y,
                 min_score=min_score,
+                expected_point=expected_pt,
             )
             if found is not None:
-                return found, score
+                return found, score, candidates
             found, score = wait_for_element(
                 backend,
                 anchor,
@@ -335,18 +461,89 @@ class MacroReplayer:
                 click_x=step.x,
                 click_y=step.y,
                 min_score=min_score,
+                expected_point=expected_pt,
             )
             if found is not None:
-                return found, score
-        ocr_match = self._resolve_with_ocr(anchor, step)
+                return found, score, candidates
+        prefer_fallback = expected_pt if expected_pt is not None else self._anchor_reference_point(anchor, step)
+        ocr_match = self._resolve_with_ocr(anchor, step, prefer_point=prefer_fallback)
         if ocr_match is not None:
-            return ocr_match, 50.0
-        image_match = self._resolve_with_image(anchor, step)
+            return ocr_match, 50.0, []
+        image_match = self._resolve_with_image(anchor, step, prefer_point=prefer_fallback)
         if image_match is not None:
-            return image_match, 50.0
-        return None, 0.0
+            return image_match, 50.0, []
+        return None, 0.0, []
 
-    def _adapt_anchor(self, step: MacroStep, resolved: UIElement | None, point: tuple[int, int]) -> dict[str, Any]:
+    def _settle_live_target(
+        self,
+        backend: UIABackend,
+        step: MacroStep,
+        resolved: UIElement | None,
+        *,
+        min_score: float,
+        settle_timeout_ms: int = 180,
+    ) -> tuple[UIElement | None, bool]:
+        """Re-probe immediately; only wait briefly if the target's bbox is actively shifting."""
+        anchor = step.anchor
+        if (
+            resolved is None
+            or settle_timeout_ms <= 0
+            or (resolved.source or "uia").casefold() != "uia"
+            or anchor is None
+            or not any((anchor.name, anchor.automation_id, anchor.runtime_id))
+        ):
+            return resolved, False
+
+        def _within_tol(a: BBox, b: BBox, tol: int = 2) -> bool:
+            return (
+                abs(a.x - b.x) <= tol
+                and abs(a.y - b.y) <= tol
+                and abs(a.width - b.width) <= tol
+                and abs(a.height - b.height) <= tol
+            )
+
+        expected_pt = self._translated_reference_point(backend, anchor, step) if anchor.window_bbox.area > 0 else None
+        fresh, _, _ = resolve_anchor_live(
+            backend,
+            anchor,
+            click_x=step.x,
+            click_y=step.y,
+            min_score=min_score,
+            expected_point=expected_pt,
+        )
+        if fresh is None:
+            return resolved, False
+        if _within_tol(fresh.bbox, resolved.bbox):
+            return fresh, False
+
+        latest = fresh
+        deadline = time.monotonic() + settle_timeout_ms / 1000.0
+        while time.monotonic() < deadline:
+            time.sleep(0.035)
+            probe, _, _ = resolve_anchor_live(
+                backend,
+                anchor,
+                click_x=step.x,
+                click_y=step.y,
+                min_score=min_score,
+                expected_point=expected_pt,
+            )
+            if probe is None:
+                break
+            settled = _within_tol(probe.bbox, latest.bbox)
+            latest = probe
+            if settled:
+                break
+        return latest, True
+
+    def _adapt_anchor(
+        self,
+        step: MacroStep,
+        resolved: UIElement | None,
+        point: tuple[int, int],
+        *,
+        backend: UIABackend | None = None,
+    ) -> dict[str, Any]:
         """Learn updated target metadata after a successful step; returns changed field names."""
         anchor = step.anchor
         if anchor is None or resolved is None:
@@ -357,6 +554,11 @@ class MacroReplayer:
             if resolved.bbox.area > 0 and resolved.bbox != anchor.bbox:
                 anchor.bbox = BBox.from_dict(resolved.bbox.to_dict())
                 changes["bbox"] = anchor.bbox.to_dict()
+            if backend is not None:
+                live_win = _live_window_bbox(backend)
+                if live_win.area > 0 and live_win != anchor.window_bbox:
+                    anchor.window_bbox = live_win
+                    changes["window_bbox"] = anchor.window_bbox.to_dict()
             for field_name, value in (
                 ("name", resolved.name),
                 ("role", resolved.role),
@@ -393,8 +595,20 @@ class MacroReplayer:
                     changes["image_bbox"] = anchor.image_bbox.to_dict()
         return changes
 
-    def _target_point(self, step: MacroStep, resolved: UIElement | None) -> tuple[int, int]:
+    def _target_point(
+        self,
+        step: MacroStep,
+        resolved: UIElement | None,
+        *,
+        candidates: list[UIElement] | None = None,
+    ) -> tuple[int, int]:
         if resolved is not None and resolved.bbox.area > 0:
+            if (resolved.source or "uia").casefold() == "uia":
+                return safe_click_point(
+                    resolved,
+                    siblings=candidates,
+                    click_rel=step.anchor.click_rel if step.anchor is not None else None,
+                )
             return resolved.bbox.center
         # Coordinate-only steps must preserve the exact recorded click point.
         return step.x, step.y
@@ -408,6 +622,8 @@ class MacroReplayer:
         resolved: UIElement | None,
         *,
         focus_before_type: bool,
+        backend: UIABackend | None = None,
+        paste_text: bool = False,
     ) -> tuple[bool, str]:
         action = (step.action or "click").casefold()
         px, py = int(point[0]), int(point[1])
@@ -430,6 +646,63 @@ class MacroReplayer:
                 fc = resolved.bbox.center
                 driver.click(int(fc[0]), int(fc[1]), button="left")
                 time.sleep(0.06)
+            if backend is not None:
+                try:
+                    live_focus = backend.focused_element()
+                except Exception:
+                    live_focus = None
+                if live_focus is not None:
+                    if is_sensitive_context(
+                        live_focus,
+                        window_title=live_focus.window_title,
+                        app_name=live_focus.app_name,
+                    ):
+                        return False, "sensitive_focus_blocked"
+                    focus_role = normalize_role(live_focus.role)
+                    anchor_role = normalize_role(step.anchor.role) if step.anchor is not None else ""
+                    mismatch = (
+                        focus_role in _NON_EDITABLE_FOCUS_ROLES
+                        and (
+                            step.anchor is None
+                            or anchor_role in _EDITABLE_ROLES
+                            or not anchor_matches_element(step.anchor, live_focus)
+                        )
+                    )
+                    if mismatch and focus_before_type and resolved is not None and resolved.bbox.area > 0:
+                        fc = resolved.bbox.center
+                        driver.click(int(fc[0]), int(fc[1]), button="left")
+                        time.sleep(0.06)
+                        try:
+                            live_focus = backend.focused_element()
+                        except Exception:
+                            live_focus = None
+                        if live_focus is not None:
+                            if is_sensitive_context(
+                                live_focus,
+                                window_title=live_focus.window_title,
+                                app_name=live_focus.app_name,
+                            ):
+                                return False, "sensitive_focus_blocked"
+                            focus_role = normalize_role(live_focus.role)
+                            mismatch = (
+                                focus_role in _NON_EDITABLE_FOCUS_ROLES
+                                and (
+                                    step.anchor is None
+                                    or anchor_role in _EDITABLE_ROLES
+                                    or not anchor_matches_element(step.anchor, live_focus)
+                                )
+                            )
+                        else:
+                            mismatch = False
+                    if mismatch:
+                        return False, "non_editable_focus"
+            if step.clear_first:
+                driver.hotkey(["ctrl", "a"])
+                driver.press_key("backspace")
+            use_paste = bool(paste_text or step.meta.get("paste_text"))
+            if use_paste and not _is_terminal_target(backend, step, resolved) and hasattr(driver, "paste_text"):
+                driver.paste_text(step.text)
+                return True, f"pasted:{len(step.text)}chars"
             driver.type_text(step.text)
             return True, f"typed:{len(step.text)}chars"
         if action == "press_key":
@@ -455,6 +728,8 @@ class MacroReplayer:
         focus_before_type: bool = True,
         dry_run: bool = False,
         adapt: bool = False,
+        paste_text: bool = False,
+        strict_window: bool = False,
     ) -> ReplayResult:
         """Replay a macro with live UIA re-grounding and verification.
 
@@ -468,7 +743,13 @@ class MacroReplayer:
         sending any mouse or keyboard input (no InputDriver is created).
 
         ``adapt=True`` updates successful step anchors with the live target location/identity
-        (UIA bbox/identity, OCR bbox, or matched image-template bbox) and persists the macro.
+        (UIA bbox/identity/window_bbox, OCR bbox, or matched image-template bbox) and persists the macro.
+
+        ``paste_text=True`` uses Unicode clipboard paste for ``type_text`` steps (automatically
+        falling back to keystroke typing in terminal windows).
+
+        ``strict_window=True`` pauses (or fails under ``fail``) when the foreground app differs
+        from the recorded step anchor's ``app_name``.
         """
         if isinstance(macro, str):
             macro = self.store.require(macro)
@@ -489,6 +770,8 @@ class MacroReplayer:
             "focus_before_type": bool(focus_before_type),
             "dry_run": bool(dry_run),
             "adapt": bool(adapt),
+            "paste_text": bool(paste_text),
+            "strict_window": bool(strict_window),
         }
         log: list[dict[str, Any]] = []
         result = ReplayResult(
@@ -519,307 +802,399 @@ class MacroReplayer:
         # Steps before the resume point are already considered done (including an action that
         # completed before its post-condition paused).
         steps_done = max(0, min(len(macro.steps), start_at - 1))
-        for step in macro.steps:
-            if step.step_index < start_at:
-                continue
-            if self._stop_event.is_set():
-                return self._fail(
-                    macro,
-                    step,
-                    reason="stopped_by_user",
-                    steps_done=steps_done,
-                    log=log,
-                )
-            manual_pause = self._wait_manual_pause(macro)
-            if manual_pause is not None:
-                manual_pause.total_steps = len(macro.steps)
-                manual_pause.steps_done = steps_done
-                return manual_pause
-            if self._stop_event.is_set():
-                return self._fail(
-                    macro,
-                    step,
-                    reason="stopped_by_user",
-                    steps_done=steps_done,
-                    log=log,
-                )
-
-            started = time.perf_counter()
-            if step.wait_before_ms > 0 and not dry_run:
-                time.sleep((step.wait_before_ms / 1000.0) / max(0.1, speed_factor) if speed_factor else step.wait_before_ms / 1000.0)
-
-            if step.sensitive or (step.anchor is not None and (step.anchor.sensitive or step.anchor.is_password)):
-                return self._fail(
-                    macro,
-                    step,
-                    reason="sensitive_step_not_replayable",
-                    steps_done=steps_done,
-                    log=log,
-                )
-
-            resolved, score = self._resolve_target(
-                backend,
-                step,
-                timeout_ms=step_timeout_ms,
-                min_score=min_anchor_score,
-            )
-            has_identity = step.anchor is not None and (
-                any((step.anchor.name, step.anchor.automation_id, step.anchor.runtime_id))
-                or bool((step.anchor.ocr_text or "").strip())
-                or bool((step.anchor.image_template or "").strip())
-            )
-            if has_identity and resolved is None:
-                log.append(
-                    {
-                        "step": step.step_index,
-                        "action": step.action,
-                        "event": "anchor_missing",
-                        "score": round(float(score), 1),
-                    }
-                )
-                if on_ui_change in ("pause", "relocate"):
-                    return self._pause(
+        try:
+            for step in macro.steps:
+                if step.step_index < start_at:
+                    continue
+                if self._stop_event.is_set():
+                    result = self._fail(
                         macro,
                         step,
-                        reason="anchor_missing",
+                        reason="stopped_by_user",
                         steps_done=steps_done,
                         log=log,
-                        options=options,
                     )
-                return self._fail(
-                    macro,
-                    step,
-                    reason="anchor_missing",
-                    steps_done=steps_done,
-                    log=log,
-                )
-
-            if resolved is not None and not resolved.enabled:
-                log.append(
-                    {
-                        "step": step.step_index,
-                        "action": step.action,
-                        "event": "target_disabled",
-                    }
-                )
-                if on_ui_change in ("pause", "relocate"):
-                    return self._pause(
+                    return result
+                manual_pause = self._wait_manual_pause(macro)
+                if manual_pause is not None:
+                    manual_pause.total_steps = len(macro.steps)
+                    manual_pause.steps_done = steps_done
+                    result = manual_pause
+                    return result
+                if self._stop_event.is_set():
+                    result = self._fail(
                         macro,
                         step,
-                        reason="target_disabled",
+                        reason="stopped_by_user",
                         steps_done=steps_done,
                         log=log,
-                        options=options,
                     )
-                return self._fail(
-                    macro,
-                    step,
-                    reason="target_disabled",
-                    steps_done=steps_done,
-                    log=log,
-                )
+                    return result
 
-            if resolved is not None and resolved.source == "ocr":
-                log.append(
-                    {
-                        "step": step.step_index,
-                        "action": step.action,
-                        "event": "ocr_fallback_used",
-                        "text": resolved.name,
-                        "bbox": resolved.bbox.to_dict(),
-                    }
-                )
-            elif resolved is not None and resolved.source == "image_template":
-                log.append(
-                    {
-                        "step": step.step_index,
-                        "action": step.action,
-                        "event": "image_fallback_used",
-                        "point": list(resolved.bbox.center),
-                        "score": float(resolved.value or 0.0),
-                    }
-                )
+                started = time.perf_counter()
+                if step.wait_before_ms > 0 and not dry_run:
+                    time.sleep((step.wait_before_ms / 1000.0) / max(0.1, speed_factor) if speed_factor else step.wait_before_ms / 1000.0)
 
-            before_pressed = ""
-            if resolved is not None and step.anchor is not None:
-                before_pressed = element_pressed_state(resolved)
-                if step.anchor.pressed_before and before_pressed and before_pressed != step.anchor.pressed_before:
-                    log.append(
-                        {
-                            "step": step.step_index,
-                            "action": step.action,
-                            "event": "pre_state_mismatch",
-                            "expected": step.anchor.pressed_before,
-                            "actual": before_pressed,
-                        }
+                if step.sensitive or (step.anchor is not None and (step.anchor.sensitive or step.anchor.is_password)):
+                    result = self._fail(
+                        macro,
+                        step,
+                        reason="sensitive_step_not_replayable",
+                        steps_done=steps_done,
+                        log=log,
                     )
-                    if on_ui_change == "fail":
-                        return self._fail(
-                            macro,
-                            step,
-                            reason="pre_state_mismatch",
-                            steps_done=steps_done,
-                            log=log,
+                    return result
+
+                if strict_window and step.anchor is not None and step.anchor.app_name:
+                    live_app, _ = _live_window_context(backend)
+                    if live_app and normalize_text(live_app) != normalize_text(step.anchor.app_name):
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "window_context_mismatch",
+                                "expected_app": step.anchor.app_name,
+                                "actual_app": live_app,
+                            }
                         )
-                    return self._pause(
-                        macro,
-                        step,
-                        reason="pre_state_mismatch",
-                        steps_done=steps_done,
-                        log=log,
-                        options=options,
-                    )
+                        if on_ui_change == "fail":
+                            result = self._fail(
+                                macro,
+                                step,
+                                reason="window_context_mismatch",
+                                steps_done=steps_done,
+                                log=log,
+                            )
+                        else:
+                            result = self._pause(
+                                macro,
+                                step,
+                                reason="window_context_mismatch",
+                                steps_done=steps_done,
+                                log=log,
+                                options=options,
+                            )
+                        return result
 
-            point = self._target_point(step, resolved)
-            drift = 0.0
-            if resolved is not None and step.anchor is not None:
-                old_point = self._anchor_reference_point(step.anchor, step)
-                drift = math.hypot(point[0] - old_point[0], point[1] - old_point[1])
-                if drift > float(drift_pause_threshold_px):
+                resolved, score, candidates = self._resolve_target(
+                    backend,
+                    step,
+                    timeout_ms=step_timeout_ms,
+                    min_score=min_anchor_score,
+                )
+                has_identity = step.anchor is not None and (
+                    any((step.anchor.name, step.anchor.automation_id, step.anchor.runtime_id))
+                    or bool((step.anchor.ocr_text or "").strip())
+                    or bool((step.anchor.image_template or "").strip())
+                )
+                if has_identity and resolved is None:
                     log.append(
                         {
                             "step": step.step_index,
                             "action": step.action,
-                            "event": "drift_detected",
-                            "drift_px": round(drift, 1),
-                            "old": list(old_point),
-                            "new": list(point),
+                            "event": "anchor_missing",
+                            "score": round(float(score), 1),
                         }
                     )
-                    if on_ui_change == "pause":
-                        return self._pause(
+                    if on_ui_change in ("pause", "relocate"):
+                        result = self._pause(
                             macro,
                             step,
-                            reason="layout_drift_paused",
+                            reason="anchor_missing",
                             steps_done=steps_done,
                             log=log,
                             options=options,
                         )
-                    if on_ui_change == "fail":
-                        return self._fail(
+                    else:
+                        result = self._fail(
                             macro,
                             step,
-                            reason="layout_drift",
+                            reason="anchor_missing",
                             steps_done=steps_done,
                             log=log,
                         )
+                    return result
 
-            if dry_run:
+                if resolved is not None and not dry_run:
+                    resolved, did_settle = self._settle_live_target(
+                        backend,
+                        step,
+                        resolved,
+                        min_score=min_anchor_score,
+                    )
+                    if did_settle and resolved is not None:
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "target_settled",
+                                "bbox": resolved.bbox.to_dict(),
+                            }
+                        )
+
+                if resolved is not None and not resolved.enabled:
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": "target_disabled",
+                        }
+                    )
+                    if on_ui_change in ("pause", "relocate"):
+                        result = self._pause(
+                            macro,
+                            step,
+                            reason="target_disabled",
+                            steps_done=steps_done,
+                            log=log,
+                            options=options,
+                        )
+                    else:
+                        result = self._fail(
+                            macro,
+                            step,
+                            reason="target_disabled",
+                            steps_done=steps_done,
+                            log=log,
+                        )
+                    return result
+
+                if resolved is not None and resolved.source == "ocr":
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": "ocr_fallback_used",
+                            "text": resolved.name,
+                            "bbox": resolved.bbox.to_dict(),
+                        }
+                    )
+                elif resolved is not None and resolved.source == "image_template":
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": "image_fallback_used",
+                            "point": list(resolved.bbox.center),
+                            "score": float(resolved.value or 0.0),
+                        }
+                    )
+
+                before_pressed = ""
+                if resolved is not None and step.anchor is not None:
+                    before_pressed = element_pressed_state(resolved)
+                    if step.anchor.pressed_before and before_pressed and before_pressed != step.anchor.pressed_before:
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "pre_state_mismatch",
+                                "expected": step.anchor.pressed_before,
+                                "actual": before_pressed,
+                            }
+                        )
+                        if on_ui_change == "fail":
+                            result = self._fail(
+                                macro,
+                                step,
+                                reason="pre_state_mismatch",
+                                steps_done=steps_done,
+                                log=log,
+                            )
+                        else:
+                            result = self._pause(
+                                macro,
+                                step,
+                                reason="pre_state_mismatch",
+                                steps_done=steps_done,
+                                log=log,
+                                options=options,
+                            )
+                        return result
+
+                point = self._target_point(step, resolved, candidates=candidates)
+                drift = 0.0
+                if resolved is not None and step.anchor is not None:
+                    old_point = self._anchor_reference_point(step.anchor, step)
+                    drift = math.hypot(point[0] - old_point[0], point[1] - old_point[1])
+                    if drift > float(drift_pause_threshold_px):
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "drift_detected",
+                                "drift_px": round(drift, 1),
+                                "old": list(old_point),
+                                "new": list(point),
+                            }
+                        )
+                        if on_ui_change == "pause":
+                            result = self._pause(
+                                macro,
+                                step,
+                                reason="layout_drift_paused",
+                                steps_done=steps_done,
+                                log=log,
+                                options=options,
+                            )
+                            return result
+                        if on_ui_change == "fail":
+                            result = self._fail(
+                                macro,
+                                step,
+                                reason="layout_drift",
+                                steps_done=steps_done,
+                                log=log,
+                            )
+                            return result
+
+                if dry_run:
+                    steps_done += 1
+                    log.append(
+                        {
+                            "step": step.step_index,
+                            "action": step.action,
+                            "event": "dry_run_plan",
+                            "target": step.anchor.display_name if step.anchor is not None else "",
+                            "point": [point[0], point[1]],
+                            "drift_px": round(drift, 1),
+                            "anchor_score": round(float(score), 1),
+                            "would_verify": bool(verify_post_actions and not step.post_condition.is_empty()),
+                            "ms": round((time.perf_counter() - started) * 1000.0, 1),
+                        }
+                    )
+                    continue
+
+                if driver is None:  # pragma: no cover - defensive; driver is always created before non-dry-run loop
+                    result = self._fail(
+                        macro,
+                        step,
+                        reason="input_driver_unavailable",
+                        steps_done=steps_done,
+                        log=log,
+                    )
+                    return result
+                executed, detail = self._execute(
+                    driver,
+                    step,
+                    point,
+                    resolved,
+                    focus_before_type=focus_before_type,
+                    backend=backend,
+                    paste_text=paste_text,
+                )
+                if not executed:
+                    if detail == "non_editable_focus":
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "non_editable_focus",
+                            }
+                        )
+                        if on_ui_change in ("pause", "relocate"):
+                            result = self._pause(
+                                macro,
+                                step,
+                                reason="non_editable_focus",
+                                steps_done=steps_done,
+                                log=log,
+                                options=options,
+                                after_action=False,
+                            )
+                            return result
+                    result = self._fail(
+                        macro,
+                        step,
+                        reason=detail,
+                        steps_done=steps_done,
+                        log=log,
+                    )
+                    return result
+
+                post_delay = max(0, int(step.post_delay_ms)) / 1000.0
+                if post_delay:
+                    time.sleep(post_delay / max(0.1, speed_factor) if speed_factor else post_delay)
+
+                if verify_post_actions and not step.post_condition.is_empty():
+                    ok_post, note = verify_post_condition(
+                        backend,
+                        step,
+                        resolved_center=point,
+                        timeout_ms=post_verify_timeout_ms,
+                    )
+                    if not ok_post:
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "post_condition_failed",
+                                "detail": note,
+                            }
+                        )
+                        if on_ui_change in ("pause", "relocate"):
+                            result = self._pause(
+                                macro,
+                                step,
+                                reason=note,
+                                steps_done=steps_done,
+                                log=log,
+                                options=options,
+                                after_action=True,
+                            )
+                        else:
+                            result = self._fail(
+                                macro,
+                                step,
+                                reason=note,
+                                steps_done=steps_done,
+                                log=log,
+                            )
+                        return result
+
+                if adapt:
+                    adapted_fields = self._adapt_anchor(step, resolved, point, backend=backend)
+                    if adapted_fields:
+                        log.append(
+                            {
+                                "step": step.step_index,
+                                "action": step.action,
+                                "event": "anchor_adapted",
+                                "fields": sorted(adapted_fields),
+                            }
+                        )
+                        try:
+                            self.store.save(macro)
+                        except Exception:
+                            logger.debug("Could not persist adapted macro", exc_info=True)
+
                 steps_done += 1
                 log.append(
                     {
                         "step": step.step_index,
                         "action": step.action,
-                        "event": "dry_run_plan",
-                        "target": step.anchor.display_name if step.anchor is not None else "",
+                        "event": "step_ok",
+                        "detail": detail,
                         "point": [point[0], point[1]],
                         "drift_px": round(drift, 1),
                         "anchor_score": round(float(score), 1),
-                        "would_verify": bool(verify_post_actions and not step.post_condition.is_empty()),
                         "ms": round((time.perf_counter() - started) * 1000.0, 1),
                     }
                 )
-                continue
 
-            if driver is None:  # pragma: no cover - defensive; driver is always created before non-dry-run loop
-                return self._fail(
-                    macro,
-                    step,
-                    reason="input_driver_unavailable",
-                    steps_done=steps_done,
-                    log=log,
-                )
-            executed, detail = self._execute(
-                driver,
-                step,
-                point,
-                resolved,
-                focus_before_type=focus_before_type,
-            )
-            if not executed:
-                return self._fail(
-                    macro,
-                    step,
-                    reason=detail,
-                    steps_done=steps_done,
-                    log=log,
-                )
-
-            post_delay = max(0, int(step.post_delay_ms)) / 1000.0
-            if post_delay:
-                time.sleep(post_delay / max(0.1, speed_factor) if speed_factor else post_delay)
-
-            if verify_post_actions and not step.post_condition.is_empty():
-                ok_post, note = verify_post_condition(
-                    backend,
-                    step,
-                    resolved_center=point,
-                    timeout_ms=post_verify_timeout_ms,
-                )
-                if not ok_post:
-                    log.append(
-                        {
-                            "step": step.step_index,
-                            "action": step.action,
-                            "event": "post_condition_failed",
-                            "detail": note,
-                        }
-                    )
-                    if on_ui_change in ("pause", "relocate"):
-                        return self._pause(
-                            macro,
-                            step,
-                            reason=note,
-                            steps_done=steps_done,
-                            log=log,
-                            options=options,
-                            after_action=True,
-                        )
-                    return self._fail(
-                        macro,
-                        step,
-                        reason=note,
-                        steps_done=steps_done,
-                        log=log,
-                    )
-
-            if adapt:
-                adapted_fields = self._adapt_anchor(step, resolved, point)
-                if adapted_fields:
-                    log.append(
-                        {
-                            "step": step.step_index,
-                            "action": step.action,
-                            "event": "anchor_adapted",
-                            "fields": sorted(adapted_fields),
-                        }
-                    )
-                    try:
-                        self.store.save(macro)
-                    except Exception:
-                        logger.debug("Could not persist adapted macro", exc_info=True)
-
-            steps_done += 1
-            log.append(
-                {
-                    "step": step.step_index,
-                    "action": step.action,
-                    "event": "step_ok",
-                    "detail": detail,
-                    "point": [point[0], point[1]],
-                    "drift_px": round(drift, 1),
-                    "anchor_score": round(float(score), 1),
-                    "ms": round((time.perf_counter() - started) * 1000.0, 1),
-                }
-            )
-
-        self.clear_paused()
-        result.ok = True
-        result.status = "completed"
-        result.steps_done = steps_done
-        result.reason = "dry_run" if dry_run else "completed"
-        result.dry_run = bool(dry_run)
-        return result
+            self.clear_paused()
+            result.ok = True
+            result.status = "completed"
+            result.steps_done = steps_done
+            result.reason = "dry_run" if dry_run else "completed"
+            result.dry_run = bool(dry_run)
+            return result
+        finally:
+            if driver is not None and not result.ok and hasattr(driver, "release_all_keys"):
+                try:
+                    driver.release_all_keys()
+                except Exception:
+                    pass
 
     def resume_paused_replay(
         self,

@@ -131,6 +131,24 @@ def expected_toggle_matches(
     return False
 
 
+def expected_value_matches(
+    condition: UIAPostCondition,
+    current_element: UIElement | None,
+) -> tuple[bool, str]:
+    """Check expected post-action value without exposing sensitive text in diagnostic notes."""
+    expected = (condition.expected_value or "").strip()
+    if not expected:
+        return True, "no_value_condition"
+    if current_element is None or current_element.is_password:
+        return False, "value_unreadable"
+    actual = (current_element.value or "").strip()
+    if not actual:
+        return False, "value_unreadable"
+    if normalize_text(expected) in normalize_text(actual):
+        return True, "value_verified"
+    return False, "value_mismatch"
+
+
 def verify_post_condition(
     backend: UIABackend,
     step: MacroStep,
@@ -139,7 +157,7 @@ def verify_post_condition(
     timeout_ms: int = 600,
     poll_ms: int = 80,
 ) -> tuple[bool, str]:
-    """Verify the post-action UIA state right after a click, retrying briefly for animations."""
+    """Verify the post-action UIA state right after a click or type, retrying briefly for animations."""
     condition = step.post_condition
     if condition.is_empty():
         return True, "no_post_condition"
@@ -159,11 +177,23 @@ def verify_post_condition(
                 click_x=step.x,
                 click_y=step.y,
                 min_score=20.0,
+                allow_opposite_polarity=True,
             )
             if found is not None:
                 current = found
         if expected_toggle_matches(condition, current):
-            if condition.expected_focus_automation_id or condition.expected_focus_name:
+            value_target = current
+            if condition.expected_value and step.action == "type_text" and (value_target is None or not value_target.value):
+                try:
+                    focused_val = backend.focused_element()
+                except Exception:
+                    focused_val = None
+                if focused_val is not None:
+                    value_target = focused_val
+            val_ok, val_note = expected_value_matches(condition, value_target)
+            if not val_ok:
+                last_note = val_note
+            elif condition.expected_focus_automation_id or condition.expected_focus_name:
                 focused = None
                 try:
                     focused = backend.focused_element()
@@ -207,7 +237,12 @@ def capture_post_condition(
     while True:
         found = None
         try:
-            found, _, _ = resolve_anchor_live(backend, anchor, min_score=18.0)
+            found, _, _ = resolve_anchor_live(
+                backend,
+                anchor,
+                min_score=18.0,
+                allow_opposite_polarity=True,
+            )
         except Exception:
             found = None
         if found is not None:

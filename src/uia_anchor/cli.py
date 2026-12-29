@@ -91,12 +91,32 @@ def _build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
     rep.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback")
     rep.add_argument("--adapt", action="store_true", help="Save relocated target metadata back into the macro")
+    rep.add_argument(
+        "--paste-text",
+        action="store_true",
+        help="Use Unicode clipboard paste for type_text steps (auto-falls back to typing in terminals)",
+    )
+    rep.add_argument(
+        "--strict-window",
+        action="store_true",
+        help="Pause (or fail) if the foreground app differs from the recorded anchor app",
+    )
 
     res = sub.add_parser("resume", help="Resume from the last automatic pause")
     res.add_argument("--dry-run", action="store_true", help="Resume in dry-run mode (plan only, no input)")
     res.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
     res.add_argument("--no-image", action="store_true", help="Disable optional image-template fallback")
     res.add_argument("--adapt", action="store_true", help="Save relocated target metadata back into the macro")
+    res.add_argument(
+        "--paste-text",
+        action="store_true",
+        help="Use Unicode clipboard paste for type_text steps (auto-falls back to typing in terminals)",
+    )
+    res.add_argument(
+        "--strict-window",
+        action="store_true",
+        help="Pause (or fail) if the foreground app differs from the recorded anchor app",
+    )
 
     gui = sub.add_parser("gui", help="Open the drag-and-drop macro manager GUI")
     gui.add_argument("--no-ocr", action="store_true", help="Disable optional OCR text fallback")
@@ -119,6 +139,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Policy embedded in the generated script (default: relocate)",
     )
     exp_script.add_argument("--no-adapt", action="store_true", help="Do not enable anchor adaptation in the script")
+    exp_script.add_argument(
+        "--paste-text",
+        action="store_true",
+        help="Enable Unicode clipboard paste for type_text steps in the generated script",
+    )
+    exp_script.add_argument(
+        "--strict-window",
+        action="store_true",
+        help="Enable foreground app context verification in the generated script",
+    )
 
     imp = sub.add_parser("import", help="Import macros from a JSON file")
     imp.add_argument("path", help="Source file")
@@ -240,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
                 macro,
                 on_ui_change=args.on_ui_change,
                 adapt=not args.no_adapt,
+                paste_text=bool(args.paste_text),
+                strict_window=bool(args.strict_window),
             )
             target = Path(args.path).expanduser()
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -273,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
                 verify_post_actions=not args.no_verify,
                 dry_run=bool(args.dry_run),
                 adapt=bool(args.adapt),
+                paste_text=bool(args.paste_text),
+                strict_window=bool(args.strict_window),
             )
             _print_json(result.to_dict())
             return 0 if result.ok else (2 if result.status == "paused" else 1)
@@ -287,6 +321,10 @@ def main(argv: list[str] | None = None) -> int:
                 overrides["dry_run"] = True
             if getattr(args, "adapt", False):
                 overrides["adapt"] = True
+            if getattr(args, "paste_text", False):
+                overrides["paste_text"] = True
+            if getattr(args, "strict_window", False):
+                overrides["strict_window"] = True
             result = replayer.resume_paused_replay(**overrides)
             _print_json(result.to_dict())
             return 0 if result.ok else (2 if result.status == "paused" else 1)
