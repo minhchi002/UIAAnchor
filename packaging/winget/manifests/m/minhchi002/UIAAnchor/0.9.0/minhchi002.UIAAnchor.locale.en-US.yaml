@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: minhchi002.UIAAnchor
+PackageVersion: 0.9.0
+PackageLocale: en-US
+Publisher: minhchi002
+PublisherUrl: https://github.com/minhchi002
+PublisherSupportUrl: https://github.com/minhchi002/UIAAnchor/issues
+Author: minhchi002
+PackageName: UIAAnchor
+PackageUrl: https://github.com/minhchi002/UIAAnchor
+License: MIT
+LicenseUrl: https://github.com/minhchi002/UIAAnchor/blob/main/LICENSE
+Copyright: Copyright (c) 2026 minhchi002
+ShortDescription: Windows UIA-verified macro recorder and replayer with drag-and-drop GUI, offline OCR/image/VLM fallback, and data-driven workflows.
+Description: >-
+  UIAAnchor records mouse and keyboard actions anchored to Windows UI Automation controls
+  and replays them with real-time state verification, container-disambiguated anchors,
+  ambiguity pausing, all-lane pre-click verification (preserving intentional child icons),
+  drift relocation, adaptive anchors, self-healing locators, COM bulk-cache UIA reading,
+  obstruction checks, safe interior click aiming, and idempotent toggles/typing. It includes
+  a drag-and-drop Tkinter GUI, diacritic-safe offline Windows OCR text fallback, multi-scale
+  offline image-template matching, optional offline local VLM fallback with user-supplied
+  model files, If/Else and Loop control flow, Excel/CSV data steps, read-only rehearsal and
+  target explanation, macro revision snapshots with diff and rollback, crash-safe resume,
+  variable timing, standalone Python script export, and a headless CLI for Windows Task
+  Scheduler. The runtime has no cloud AI provider, no API keys, no telemetry, and no network
+  calls.
+Tags:
+  - macro
+  - automation
+  - rpa
+  - uia
+  - ui-automation
+  - windows
+  - ocr
+  - gui
+  - tkinter
+  - desktop-automation
+  - image-recognition
+  - template-matching
+  - vlm
+  - excel
+ReleaseNotesUrl: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.9.0
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0
