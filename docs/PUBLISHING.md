@@ -4,7 +4,7 @@ This document covers distributing UIAAnchor through GitHub Releases, PyPI, and W
 
 ## 1. GitHub Release assets
 
-Current release: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.8.0
+Current release: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.8.1
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`, which runs `ruff`, `pytest`, builds both executables (`UIAAnchor.exe` and `UIAAnchorCLI.exe`), smoke-tests them, builds the wheel and sdist, generates `SHA256SUMS.txt`, and publishes the GitHub Release automatically.
 
@@ -12,8 +12,8 @@ Artifacts:
 
 - `UIAAnchor.exe` — single-file windowed GUI built with PyInstaller (`packaging/build_exe.ps1`).
 - `UIAAnchorCLI.exe` — single-file console/headless CLI built without Tkinter (`packaging/build_exe.ps1`).
-- `uia_anchor-0.8.0-py3-none-any.whl` — Python wheel.
-- `uia_anchor-0.8.0.tar.gz` — source distribution.
+- `uia_anchor-0.8.1-py3-none-any.whl` — Python wheel.
+- `uia_anchor-0.8.1.tar.gz` — source distribution.
 - `SHA256SUMS.txt` — SHA-256 checksums for all release assets.
 
 Rebuild Python artifacts:
@@ -59,7 +59,7 @@ python -m twine check dist/*.whl dist/*.tar.gz
 Then configure your PyPI API token locally in your own environment or `~/.pypirc` (never store credentials in this repository) and upload:
 
 ```bash
-python -m twine upload dist/uia_anchor-0.8.0-py3-none-any.whl dist/uia_anchor-0.8.0.tar.gz
+python -m twine upload dist/uia_anchor-0.8.1-py3-none-any.whl dist/uia_anchor-0.8.1.tar.gz
 ```
 
 ### Option B — PyPI Trusted Publishing (GitHub Actions)
@@ -79,20 +79,20 @@ Once published, update README to mention `pip install uia-anchor`.
 A ready-to-submit portable package manifest is included at:
 
 ```text
-packaging/winget/manifests/m/minhchi002/UIAAnchor/0.8.0/
+packaging/winget/manifests/m/minhchi002/UIAAnchor/0.8.1/
   minhchi002.UIAAnchor.yaml
   minhchi002.UIAAnchor.installer.yaml
   minhchi002.UIAAnchor.locale.en-US.yaml
 ```
 
-It references the v0.8.0 `UIAAnchor.exe` Release asset and its SHA-256:
+It references the v0.8.1 `UIAAnchor.exe` Release asset and its SHA-256:
 
-`CDC0CF71717082539951EDFA278EB13511DB83A440E2E1D0E1DAC59283924947`
+`CA9E4D0B868EDFA291F6673DEC9C42FD5C55F47370614D7B11081C821C42D19B`
 
 Submission steps (requires a GitHub account and `winget` tools):
 
 1. Fork `microsoft/winget-pkgs`.
-2. Copy the `manifests/m/minhchi002/UIAAnchor/0.8.0/` folder into the fork at the same path.
+2. Copy the `manifests/m/minhchi002/UIAAnchor/0.8.1/` folder into the fork at the same path.
 3. Validate with `winget validate --manifest <path>` and `winget install --manifest <path>`.
 4. Open a Pull Request against `microsoft/winget-pkgs`.
 

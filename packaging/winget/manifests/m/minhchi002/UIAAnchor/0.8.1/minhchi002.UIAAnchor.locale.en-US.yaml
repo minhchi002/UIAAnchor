@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 PackageIdentifier: minhchi002.UIAAnchor
-PackageVersion: 0.8.0
+PackageVersion: 0.8.1
 PackageLocale: en-US
 Publisher: minhchi002
 PublisherUrl: https://github.com/minhchi002
@@ -37,6 +37,6 @@ Tags:
   - template-matching
   - vlm
   - excel
-ReleaseNotesUrl: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.8.0
+ReleaseNotesUrl: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.8.1
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0

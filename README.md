@@ -217,16 +217,16 @@ next step / completed
 
 ### From a Release wheel (no Git required)
 
-Download `uia_anchor-0.8.0-py3-none-any.whl` from the GitHub Release and run:
+Download `uia_anchor-0.8.1-py3-none-any.whl` from the GitHub Release and run:
 
 ```bash
-pip install path\to\uia_anchor-0.8.0-py3-none-any.whl
+pip install path\to\uia_anchor-0.8.1-py3-none-any.whl
 ```
 
 For OCR and image-template fallbacks on Windows, also install the extras:
 
 ```bash
-pip install "uia_anchor-0.8.0-py3-none-any.whl[vision]"
+pip install "uia_anchor-0.8.1-py3-none-any.whl[vision]"
 ```
 
 ### From source
@@ -283,7 +283,7 @@ uia-anchor --version
 Expected output:
 
 ```text
-uia-anchor 0.8.0
+uia-anchor 0.8.1
 ```
 
 ---
