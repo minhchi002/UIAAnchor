@@ -29,7 +29,7 @@
 - Exposed `clear_first` and Unicode paste checkbox in the GUI, `--paste-text` / `--strict-window` in CLI (`replay`, `resume`, `export-script`) and `macro_to_python_script`, and validation rules for `clear_first` and `click_rel`.
 - README status badges (CI, latest release, downloads, license, Python).
 - `samples/` with three importable macro templates (`search-demo`, `profile-form-demo`, `ocr-fallback-demo`) and usage README.
-- Portable WinGet package manifest under `packaging/winget/manifests/m/minhchi002/UIAAnchor/0.7.0/` (with SHA-256 of `UIAAnchor.exe`).
+- Portable WinGet package manifest under `packaging/winget/manifests/m/minhchi002/UIAAnchor/0.8.0/` (with SHA-256 of `UIAAnchor.exe`).
 - Launch kit in `docs/launch/`: Reddit/Show HN/Dev.to posts (English) and Facebook/Viblo posts (Vietnamese).
 - `docs/PUBLISHING.md` covering GitHub Release assets, PyPI token/trusted-publishing instructions, and WinGet submission steps.
 

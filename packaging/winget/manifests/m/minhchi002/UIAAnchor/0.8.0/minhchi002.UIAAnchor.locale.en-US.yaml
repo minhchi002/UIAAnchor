@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 PackageIdentifier: minhchi002.UIAAnchor
-PackageVersion: 0.7.0
+PackageVersion: 0.8.0
 PackageLocale: en-US
 Publisher: minhchi002
 PublisherUrl: https://github.com/minhchi002
@@ -15,12 +15,13 @@ ShortDescription: Windows UIA-verified macro recorder and replayer with drag-and
 Description: >-
   UIAAnchor records mouse and keyboard actions anchored to Windows UI Automation controls
   and replays them with real-time state verification, drift relocation, adaptive anchors,
-  and self-healing locators. It includes a drag-and-drop Tkinter GUI, offline Windows OCR
-  text fallback, offline image-template matching, optional offline local VLM fallback with
-  user-supplied model files, If/Else and Loop control flow, Excel/CSV data steps, dry-run
-  planning, macro validation, variable timing, standalone Python script export, and a
-  headless CLI for Windows Task Scheduler. The runtime has no cloud AI provider, no API
-  keys, no telemetry, and no network calls.
+  self-healing locators, COM bulk-cache UIA reading, obstruction checks, safe interior
+  click aiming, and idempotent toggles. It includes a drag-and-drop Tkinter GUI,
+  offline Windows OCR text fallback, offline image-template matching, optional offline local
+  VLM fallback with user-supplied model files, If/Else and Loop control flow, Excel/CSV data
+  steps, dry-run planning, macro validation, variable timing, standalone Python script
+  export, and a headless CLI for Windows Task Scheduler. The runtime has no cloud AI
+  provider, no API keys, no telemetry, and no network calls.
 Tags:
   - macro
   - automation
@@ -36,6 +37,6 @@ Tags:
   - template-matching
   - vlm
   - excel
-ReleaseNotesUrl: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.7.0
+ReleaseNotesUrl: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.8.0
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0
