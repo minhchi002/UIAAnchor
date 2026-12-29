@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record a real native Win32 + Microsoft Windows UIA demo into docs/demo.gif.
+"""Record a real native Win32 + Microsoft Windows UIA demo into docs/demo-live.gif and .mp4.
 
 Layout (1280 x 720, 15 FPS):
   - Left pane  (520 x 720): Plain flat Windows 11 Command Prompt running real UIAAnchor logic.
@@ -7,7 +7,7 @@ Layout (1280 x 720, 15 FPS):
     live via Win32 PrintWindow (DWM extended frame bounds trimmed).
 
 Supports two modes:
-  1. Recording mode (default): captures 4 live scenes and encodes docs/demo.gif via ffmpeg.
+  1. Recording mode (default): captures 4 live scenes and encodes GIF/MP4 via ffmpeg.
   2. --serve-and-wait <sec>:   opens the native Win32 Order Desk window for N seconds.
 """
 
@@ -844,7 +844,36 @@ def subprocess_run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _record(output_path: Path, fps: int) -> None:
+def _encode_mp4(frames_dir: Path, mp4_path: Path, fps: int) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise FileNotFoundError("ffmpeg not found on PATH.")
+    mp4_path.parent.mkdir(parents=True, exist_ok=True)
+    pattern = str(frames_dir / "frame_%05d.png")
+    subprocess_run(
+        [
+            ffmpeg,
+            "-y",
+            "-framerate",
+            str(fps),
+            "-i",
+            pattern,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(mp4_path),
+        ]
+    )
+
+
+def _record(output_path: Path, fps: int, mp4_path: Path | None = None) -> None:
     win = OrderDeskWindow()
     win.start()
     tmp_root = Path(tempfile.mkdtemp(prefix="uia_demo_"))
@@ -1020,7 +1049,7 @@ def _record(output_path: Path, fps: int) -> None:
         # ---- SCENE 4: Revision history & diff ----
         type_command("uia-anchor versions invoice-flow", 10)
         versions = store.list_versions(macro.macro_id)
-        latest_ver = versions[-1].get("version_id", len(versions)) if versions else "n/a"
+        latest_ver = versions[0].get("version_id", len(versions)) if versions else "n/a"
         console.add_line(f"  snapshots: {len(versions)}  latest: v{latest_ver}")
         console.add_line(f"  diff: step[4].anchor.bbox.y  {old_y} -> {new_approve.bbox.y} (+{drift_px}px)")
         console.add_line(f"  status: {'VERIFIED' if res1.ok and res2.ok else 'CHECK'}   offline: true   api_keys: 0", FG_GREEN)
@@ -1028,11 +1057,17 @@ def _record(output_path: Path, fps: int) -> None:
         hold(2.5, cursor_blink=True)
 
         _encode_gif(frames_dir, output_path, fps)
+        mp4_size = 0
+        if mp4_path is not None:
+            _encode_mp4(frames_dir, mp4_path, fps)
+            mp4_size = mp4_path.stat().st_size
         print(
             json.dumps(
                 {
                     "ok": True,
                     "output": str(output_path),
+                    "mp4": str(mp4_path) if mp4_path is not None else "",
+                    "mp4_bytes": mp4_size,
                     "width": CANVAS_W,
                     "height": CANVAS_H,
                     "fps": fps,
@@ -1083,15 +1118,17 @@ def _serve_and_wait(seconds: int) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Record a native Win32 + Windows UIA demo GIF for UIAAnchor.")
-    parser.add_argument("--output", default=str(REPO_ROOT / "docs" / "demo.gif"), help="Output GIF path.")
+    parser = argparse.ArgumentParser(description="Record a native Win32 + Windows UIA demo GIF/MP4 for UIAAnchor.")
+    parser.add_argument("--output", default=str(REPO_ROOT / "docs" / "demo-live.gif"), help="Output GIF path.")
+    parser.add_argument("--mp4", default=str(REPO_ROOT / "docs" / "demo-live.mp4"), help="Output MP4 path (empty to skip).")
     parser.add_argument("--fps", type=int, default=FPS, help="Capture frame rate.")
     parser.add_argument("--serve-and-wait", type=int, default=0, help="Open Order Desk window for N seconds and exit.")
     args = parser.parse_args()
     if args.serve_and_wait > 0:
         _serve_and_wait(args.serve_and_wait)
         return 0
-    _record(Path(args.output), args.fps)
+    mp4_out = Path(args.mp4) if args.mp4 else None
+    _record(Path(args.output), args.fps, mp4_out)
     return 0
 
 

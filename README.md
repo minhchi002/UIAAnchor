@@ -8,9 +8,9 @@
 
 **Record once. Replay reliably with real-time Windows UIA verification.**
 
-![UIAAnchor demo](docs/demo.gif)
+![UIAAnchor live Windows UIA demo](docs/demo-live.gif)
 
-*Real native Windows 11 Win32 window (`Order Desk — Invoice Entry`) captured side-by-side with Windows Command Prompt running `rehearse`, `replay --adapt --strict-ambiguity` (safe interior typing dodging the overlapping `×` button, `[Confirm] → Save` groupbox disambiguation, and live `+92 px` UIA relocation with `pressed=on` toggle verification), and `versions`.*
+*Real native Windows 11 Win32 window (`Order Desk — Invoice Entry`) captured side-by-side with Windows Command Prompt running `rehearse`, `replay --adapt --strict-ambiguity` (safe interior typing dodging the overlapping `×` button, `[Confirm] → Save` groupbox disambiguation, and live `+92 px` UIA relocation with `pressed=on` toggle verification), and `versions`. [Watch H.264 MP4 video](docs/demo-live.mp4).*
 
 UIAAnchor is a standalone Windows macro recorder and replayer that anchors every recorded action to **Microsoft UI Automation (UIA)** semantics instead of relying only on raw screen coordinates. During playback it locates the live control again, checks state transitions such as `pressed=on/off`, and automatically relocates or pauses when the UI layout shifts.
 
@@ -912,13 +912,14 @@ uia-anchor/
 ├── README.md
 ├── pyproject.toml
 ├── docs/
-│   ├── demo.gif                  # illustrative demo animation (shown at top of README)
+│   ├── demo-live.gif             # live Win32 + Windows UIA demo animation (top of README)
+│   ├── demo-live.mp4             # H.264 MP4 copy of the live Win32 + Windows UIA demo
 │   ├── PUBLISHING.md             # PyPI + WinGet + GitHub Release publishing guide
 │   ├── task_scheduler_sample.xml # sample Windows Task Scheduler definition
 │   └── launch/                   # ready-to-adapt launch posts (EN + VI)
 ├── packaging/
 │   ├── build_exe.ps1             # PyInstaller build script for UIAAnchor.exe + UIAAnchorCLI.exe
-│   ├── generate_demo_gif.py      # regenerates docs/demo.gif with Pillow
+│   ├── generate_demo_gif.py      # records docs/demo-live.gif and docs/demo-live.mp4
 │   ├── headless_entry.py         # console/headless exe entry point (no Tkinter)
 │   ├── windows_entry.py          # GUI exe entry point (GUI by default, CLI args forwarded)
 │   └── winget/                   # portable WinGet manifests for minhchi002.UIAAnchor
