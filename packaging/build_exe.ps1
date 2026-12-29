@@ -14,6 +14,7 @@ $python = Get-Command python -ErrorAction Stop
     --collect-all pynput `
     --collect-all winocr `
     --collect-submodules winrt `
+    --collect-submodules openpyxl `
     --hidden-import tkinter `
     --hidden-import tkinter.ttk `
     --hidden-import numpy `
@@ -34,6 +35,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     --collect-all pynput `
     --collect-all winocr `
     --collect-submodules winrt `
+    --collect-submodules openpyxl `
     --hidden-import numpy `
     --hidden-import PIL.ImageGrab `
     --distpath "$root\dist" `

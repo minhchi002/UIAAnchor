@@ -6,6 +6,7 @@ normal CLI; ``--smoke-test OUTPUT.json`` runs a hidden self-check for packaged b
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from pathlib import Path
@@ -36,6 +37,10 @@ def _smoke_test(args: list[str]) -> int:
 
 
 def main() -> int:
+    if sys.stdout is None:
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        sys.stderr = io.StringIO()
     args = list(sys.argv[1:])
     if "--smoke-test" in args:
         return _smoke_test(args)

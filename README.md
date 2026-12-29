@@ -20,10 +20,10 @@ UIAAnchor is a standalone Windows macro recorder and replayer that anchors every
 
 ### Download for non-developers
 
-- **Windows executable:** download `UIAAnchor.exe` from the [latest GitHub Release](https://github.com/minhchi002/UIAAnchor/releases/latest) and double-click it. No Python installation or terminal commands are required.
-- **What is included:** the single-file executable bundles the UIA backend, `pynput`, the drag-and-drop GUI, offline OCR (`winocr`), and offline image-template matching (`numpy` + Pillow).
-- **SmartScreen note:** the executable is not code-signed (no paid signing certificate), so Windows may show a SmartScreen prompt. Choose **More info → Run anyway**.
-- **Python package:** download the wheel/sdist assets from the same Release, or install from source using the steps below.
+- **Windows executables:** download `UIAAnchor.exe` (windowed drag-and-drop GUI + CLI) or `UIAAnchorCLI.exe` (console/headless CLI without Tkinter for scripts and Windows Task Scheduler) from the [latest GitHub Release](https://github.com/minhchi002/UIAAnchor/releases/latest). No Python installation is required.
+- **What is included:** `UIAAnchor.exe` bundles the UIA backend, `pynput`, the drag-and-drop GUI, offline OCR (`winocr`), offline image-template matching (`numpy` + Pillow), and Excel `.xlsx` support (`openpyxl`). `UIAAnchorCLI.exe` bundles the same automation engine without Tkinter.
+- **SmartScreen note:** executables are not code-signed (no paid signing certificate), so Windows may show a SmartScreen prompt. Choose **More info → Run anyway**.
+- **Python package:** download the wheel/sdist assets (and verify via `SHA256SUMS.txt`) from the same Release, or install from source using the steps below.
 
 ---
 
@@ -213,16 +213,16 @@ next step / completed
 
 ### From a Release wheel (no Git required)
 
-Download `uia_anchor-0.6.0-py3-none-any.whl` from the GitHub Release and run:
+Download `uia_anchor-0.7.0-py3-none-any.whl` from the GitHub Release and run:
 
 ```bash
-pip install path\to\uia_anchor-0.6.0-py3-none-any.whl
+pip install path\to\uia_anchor-0.7.0-py3-none-any.whl
 ```
 
 For OCR and image-template fallbacks on Windows, also install the extras:
 
 ```bash
-pip install "uia_anchor-0.6.0-py3-none-any.whl[vision]"
+pip install "uia_anchor-0.7.0-py3-none-any.whl[vision]"
 ```
 
 ### From source
@@ -826,7 +826,9 @@ Example log events: `step_ok`, `dry_run_plan`, `drift_detected`, `target_settled
 
 ```text
 uia-anchor/
-├── .github/workflows/tests.yml   # Windows CI: ruff + pytest
+├── .github/workflows/
+│   ├── release.yml               # Windows tag release build + smoke-test + publish
+│   └── tests.yml                 # Windows CI: ruff + pytest
 ├── CHANGELOG.md
 ├── LICENSE
 ├── README.md
@@ -834,42 +836,55 @@ uia-anchor/
 ├── docs/
 │   ├── demo.gif                  # illustrative demo animation (shown at top of README)
 │   ├── PUBLISHING.md             # PyPI + WinGet + GitHub Release publishing guide
+│   ├── task_scheduler_sample.xml # sample Windows Task Scheduler definition
 │   └── launch/                   # ready-to-adapt launch posts (EN + VI)
 ├── packaging/
-│   ├── build_exe.ps1             # PyInstaller build script for UIAAnchor.exe
+│   ├── build_exe.ps1             # PyInstaller build script for UIAAnchor.exe + UIAAnchorCLI.exe
 │   ├── generate_demo_gif.py      # regenerates docs/demo.gif with Pillow
-│   ├── windows_entry.py          # exe entry point (GUI by default, CLI args forwarded)
-│   └── winget/                   # portable WinGet manifest for minhchi002.UIAAnchor 0.6.0
-├── samples/                      # sample macro templates + README
+│   ├── headless_entry.py         # console/headless exe entry point (no Tkinter)
+│   ├── windows_entry.py          # GUI exe entry point (GUI by default, CLI args forwarded)
+│   └── winget/                   # portable WinGet manifests for minhchi002.UIAAnchor
+├── samples/                      # sample macro templates + CSV + README
 ├── src/uia_anchor/
 │   ├── __init__.py               # public API exports + version
 │   ├── __main__.py               # python -m uia_anchor
 │   ├── cli.py                    # uia-anchor CLI commands
 │   ├── codegen.py                # export macro as standalone Python replay script
+│   ├── conditions.py             # safe declarative condition evaluator (no eval)
+│   ├── data_table.py             # CSV (utf-8-sig) and optional Excel (.xlsx) helpers
 │   ├── diagnostics.py            # doctor / inspect helpers
+│   ├── engine.py                 # GUI-free stack-based data-driven workflow engine
 │   ├── gui.py                    # Tkinter drag-and-drop macro manager
-│   ├── gui_logic.py              # testable GUI step operations
+│   ├── gui_logic.py              # testable GUI step and nested block operations
+│   ├── headless.py               # lockfile, JSONL logs, export-exe, Task Scheduler helpers
 │   ├── input_driver.py           # PynputInputDriver playback abstraction
-│   ├── models.py                 # BBox, UIElement, anchors, steps, macro, ReplayResult
+│   ├── models.py                 # schema v2 models, migration, anchors, steps, ReplayResult
 │   ├── ocr_backend.py            # optional offline Windows OCR fallback
 │   ├── recorder.py               # MacroRecorder (hooks + normalized event API)
-│   ├── replayer.py               # MacroReplayer (re-ground, drift, pause/resume, dry-run, OCR)
+│   ├── replayer.py               # MacroReplayer (UIA -> OCR -> Image -> VLM, self-heal, drift)
+│   ├── self_heal.py              # safe UIA anchor self-healing after fallback matches
 │   ├── storage.py                # atomic MacroStore + paused replay state
-│   ├── uia_backend.py            # Windows UIA backend, scoring, resolve/wait
-│   ├── validation.py             # macro validation
+│   ├── uia_backend.py            # Windows UIA backend, scoring, safe click, resolve/wait
+│   ├── validation.py             # macro validation (flat and nested blocks)
+│   ├── variables.py              # safe ${...} template rendering and TableRow
 │   ├── verify.py                 # privacy checks, ordinal, post-condition verification
-│   └── vision_backend.py         # optional offline image-template matching (numpy FFT NCC)
+│   ├── vision_backend.py         # optional offline image-template matching (numpy FFT NCC)
+│   └── vlm_backend.py            # optional offline local VLM adapters (no network/keys)
 └── tests/
     ├── conftest.py               # FakeBackend, FakeDriver, element builder
     ├── test_adaptive_gui_codegen.py
     ├── test_anchor_and_scoring.py
+    ├── test_data_driven_engine.py
+    ├── test_headless_and_packaging.py
     ├── test_ocr_and_gui.py
     ├── test_recorder.py
     ├── test_replayer.py
+    ├── test_self_healing.py
     ├── test_smart_targeting_and_typing.py
     ├── test_storage_cli.py
     ├── test_upgrade_v02.py
-    └── test_vision_fallback.py
+    ├── test_vision_fallback.py
+    └── test_vlm_fallback.py
 ```
 
 Public exports from `uia_anchor`:
@@ -894,7 +909,7 @@ Run lint:
 ruff check src tests
 ```
 
-Current status: **95 tests passing**, `ruff check` clean.
+Current status: **113 tests passing**, `ruff check` clean.
 
 CI workflow (`.github/workflows/tests.yml`) runs on `windows-latest` with Python 3.10 and 3.12:
 

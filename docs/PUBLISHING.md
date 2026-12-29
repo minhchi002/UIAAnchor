@@ -4,7 +4,9 @@ This document covers distributing UIAAnchor through GitHub Releases, PyPI, and W
 
 ## 1. GitHub Release assets
 
-Current release: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.6.0
+Current release: https://github.com/minhchi002/UIAAnchor/releases/tag/v0.7.0
+
+Pushing a `v*` tag triggers `.github/workflows/release.yml`, which runs `ruff`, `pytest`, builds both executables (`UIAAnchor.exe` and `UIAAnchorCLI.exe`), smoke-tests them, builds the wheel and sdist, generates `SHA256SUMS.txt`, and publishes the GitHub Release automatically.
 
 Artifacts:
 
@@ -12,6 +14,7 @@ Artifacts:
 - `UIAAnchorCLI.exe` — single-file console/headless CLI built without Tkinter (`packaging/build_exe.ps1`).
 - `uia_anchor-0.7.0-py3-none-any.whl` — Python wheel.
 - `uia_anchor-0.7.0.tar.gz` — source distribution.
+- `SHA256SUMS.txt` — SHA-256 checksums for all release assets.
 
 Rebuild Python artifacts:
 
@@ -54,7 +57,7 @@ python -m twine check dist/*.whl dist/*.tar.gz
 Then configure your PyPI API token locally in your own environment or `~/.pypirc` (never store credentials in this repository) and upload:
 
 ```bash
-python -m twine upload dist/uia_anchor-0.6.0-py3-none-any.whl dist/uia_anchor-0.6.0.tar.gz
+python -m twine upload dist/uia_anchor-0.7.0-py3-none-any.whl dist/uia_anchor-0.7.0.tar.gz
 ```
 
 ### Option B — PyPI Trusted Publishing (GitHub Actions)
